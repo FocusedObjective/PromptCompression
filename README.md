@@ -297,16 +297,19 @@ result. The separate `template_shadow` report contains counts and reasons only.
 The Gateway sends the original input to the model in Shadow. The service bypasses
 response and content caches and sets `Cache-Control: no-store`.
 
-The experiment measures user text and plain string Chat tool results. It honors
-tool structure checks, the 8,000-token minimum and the 15% reduction limit.
-Native function outputs and non-text parts are excluded. Explicit tool policies
-and tenant force rules disable the experiment. Each source uses the best verified
+The experiment checks user, developer and system message text in Chat and
+Responses. Assistant messages, tool definitions, calls, results and native
+function outputs are always excluded. These roles are for measurement only.
+The ordinary output is unchanged. Explicit zero settings disable measurement
+for that role. Exact-output instructions retain their request-wide protection.
+Explicit tool policies and tenant force rules disable the experiment.
+Each source uses the best verified
 numeric or labeled encoding that clears the local token thresholds. The service
 scans at most 32 multiline sources within a 256 KiB budget.
 
 - `baseline_tokens` is the ordinary service output count. `candidate_tokens` is
-  the hypothetical count after tool policy, before Gateway savings and latency checks.
-- `opportunity_tokens` includes verified opportunities blocked by the tool cap.
+  the hypothetical count before Gateway savings and latency checks.
+- `opportunity_tokens` counts incremental savings from verified candidates.
   It does not include every repetition or rejected small section.
 - `numeric_sections`, `fields_sections`, `matched`, `literals` and `verified` describe
   the proposals. `elapsed_ms` is extra evaluation time. `reason` and `reasons`

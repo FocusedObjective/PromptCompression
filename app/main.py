@@ -2594,7 +2594,7 @@ def _compress_v1_messages_response(
         template_shadow=measure_templates(
             request, result, compression_service, tenant_profile, baseline_tokens=output_tokens,
             responses=False, fail_open=fail_open_used,
-            user_enabled=(role_aggressiveness or {}).get("user", aggressiveness) > 0,
+            role_aggressiveness=_text_role_aggressiveness(request.compression_settings, aggressiveness),
         ),
         compressed_request=compressed_request,
         messages=result.messages,
@@ -2790,7 +2790,7 @@ def _compress_v1_responses_response(
         request.compression_settings,
         tenant_profile,
     )
-    role_aggressiveness = _responses_role_aggressiveness(
+    role_aggressiveness = _text_role_aggressiveness(
         request.compression_settings,
         aggressiveness,
     )
@@ -2855,7 +2855,7 @@ def _compress_v1_responses_response(
     response = V1ResponsesCompressResponse(
         template_shadow=measure_templates(
             request, result, compression_service, tenant_profile, baseline_tokens=result.output_tokens,
-            responses=True, fail_open=fail_open_used, user_enabled=role_aggressiveness["user"] > 0,
+            responses=True, fail_open=fail_open_used, role_aggressiveness=role_aggressiveness,
         ),
         compressed_request=compressed_request,
         input=result.input,
@@ -2950,7 +2950,7 @@ def compress_v1_responses_http(
                 request.compression_settings,
                 tenant_profile,
             ),
-            "role_aggressiveness": _responses_role_aggressiveness(
+            "role_aggressiveness": _text_role_aggressiveness(
                 request.compression_settings,
                 _resolve_v1_aggressiveness(
                     request.compression_settings,
@@ -3142,7 +3142,7 @@ def _resolve_v1_role_aggressiveness(
     }
 
 
-def _responses_role_aggressiveness(
+def _text_role_aggressiveness(
     settings: V1CompressionSettings | None,
     default_aggressiveness: float,
 ) -> dict[str, float]:

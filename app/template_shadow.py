@@ -4,9 +4,7 @@ from collections import Counter
 
 from pydantic import BaseModel, Field
 
-from app.compression_pipeline import CompressionSegment
 from app.experiment_profiles import resolve_experiment_profile
-from app.message_compression import ToolResultCompressionPolicy, _tool_content_skip_reason
 from app.record_templates import MAX_BYTES, _EXACT, try_template_sections
 from app.responses_compression import _estimate_item, _is_input_text_part, _is_message_item
 
@@ -30,7 +28,7 @@ class TemplateShadow(BaseModel):
 
 
 def measure_templates(request, result, service, profile, *, baseline_tokens, responses,
-                      fail_open, user_enabled):
+                      fail_open, role_aggressiveness):
     settings = request.compression_settings
     if not settings or not settings.record_templates_shadow:
         return None
@@ -51,7 +49,7 @@ def measure_templates(request, result, service, profile, *, baseline_tokens, res
             budget = settings.latency_budget_ms
             deadline = None if budget is None else start + (budget - result.elapsed_ms) / 1000
             _measure(report, original, baseline, service, profile, deadline, responses,
-                     responses and isinstance(request.input, list), user_enabled)
+                     responses and isinstance(request.input, list), role_aggressiveness)
             if report.reason in {"timeout", "tokenizer_unavailable", "round_trip_failed"}:
                 report = TemplateShadow(reason=report.reason, baseline_tokens=baseline_tokens,
                                         candidate_tokens=baseline_tokens)
@@ -62,7 +60,7 @@ def measure_templates(request, result, service, profile, *, baseline_tokens, res
     return report
 
 
-def _measure(report, original, baseline, service, profile, deadline, responses, serialized, user_enabled):
+def _measure(report, original, baseline, service, profile, deadline, responses, serialized, role_aggressiveness):
     def estimate(text):
         return service.estimate_compression_tokens(text, profile)
 
@@ -72,7 +70,6 @@ def _measure(report, original, baseline, service, profile, deadline, responses, 
     if len(original) != len(baseline):
         report.reason = "unsupported_structure"
         return
-    policy = ToolResultCompressionPolicy()
     preprocessor = service._preprocessor_for_experiment(resolve_experiment_profile("baseline"), profile)
     counts = Counter()
     sources = []
@@ -85,18 +82,16 @@ def _measure(report, original, baseline, service, profile, deadline, responses, 
         if not _is_message_item(item):
             continue
         role = item["role"].lower()
-        is_tool = role == "tool" and not responses
-        content = item.get("content")
-        if role not in {"user", "system", "developer"} and not is_tool:
+        # Only message text can enter the experiment. Ignore tool traffic
+        # before checking content, exact-output instructions or scan budgets.
+        if role not in {"user", "system", "developer"}:
             continue
+        content = item.get("content")
         target = output.get("content")
         parts = [content] if isinstance(content, str) else content
         targets = [target] if isinstance(target, str) else target
         if not isinstance(parts, list) or not isinstance(targets, list) or len(parts) != len(targets):
             counts["unsupported_structure"] += 1
-            continue
-        if is_tool and not isinstance(content, str):
-            counts["protected"] += 1
             continue
         for index, (part, after) in enumerate(zip(parts, targets)):
             if isinstance(content, str) and isinstance(target, str):
@@ -118,14 +113,11 @@ def _measure(report, original, baseline, service, profile, deadline, responses, 
             if remaining < 0:
                 report.reason = "limit"
                 return
-            if not is_tool and (service._request_requires_exact_output(text) or _EXACT.search(text)):
+            if service._request_requires_exact_output(text) or _EXACT.search(text):
                 report.reason = "protected"
                 return
-            if not is_tool and (role != "user" or not user_enabled):
+            if role_aggressiveness[role] <= 0:
                 counts["protected"] += 1
-                continue
-            if is_tool and (text != normal or _tool_content_skip_reason(text)):
-                counts["tool_protected"] += 1
                 continue
             if "\n" not in text:
                 counts["no_candidate"] += 1
@@ -133,11 +125,10 @@ def _measure(report, original, baseline, service, profile, deadline, responses, 
             if len(sources) >= MAX_SOURCES:
                 report.reason = "limit"
                 return
-            sources.append((text, normal, is_tool, output, index))
+            sources.append((text, normal, output, index))
 
-    accepted = 0
     updated = {}
-    for text, normal, tool, output, index in sources:
+    for text, normal, output, index in sources:
         if expired():
             report.reason = "timeout"
             return
@@ -146,14 +137,10 @@ def _measure(report, original, baseline, service, profile, deadline, responses, 
         if not raw.tokenizer_backed or not standard.tokenizer_backed or raw.estimator != standard.estimator:
             report.reason = "tokenizer_unavailable"
             return
-        if tool and raw.count < policy.min_tokens:
-            counts["tool_below_min_tokens"] += 1
-            continue
         if "<compress-json" in text.casefold():
             counts["protected"] += 1
             continue
-        segments = ([CompressionSegment(text, True, "prose", text)] if tool
-                    else preprocessor.prepare(text))
+        segments = preprocessor.prepare(text)
         # Compare alternatives on one source. Never sum competing encodings.
         options = []
         for detector in ("numeric", "fields"):
@@ -194,19 +181,15 @@ def _measure(report, original, baseline, service, profile, deadline, responses, 
             report.numeric_sections += best.sections
         else:
             report.fields_sections += best.sections
-        if tool and gain > raw.count * policy.max_reduction:
-            counts["tool_reduction_limit_exceeded"] += 1
-            continue
-        accepted += gain
         counts["candidate"] += 1
 
     if expired():
         report.reason = "timeout"
         return
-    if report.opportunity_tokens > report.baseline_tokens or accepted > report.baseline_tokens:
+    if report.opportunity_tokens > report.baseline_tokens:
         raise ValueError("Inconsistent baseline")
     report.reasons = dict(counts)
     report.verified = report.opportunity_tokens > 0
-    report.candidate_tokens = report.baseline_tokens - accepted
-    report.reason = ("candidate" if accepted else "tool_reduction_limit_exceeded" if report.verified
+    report.candidate_tokens = report.baseline_tokens - report.opportunity_tokens
+    report.reason = ("candidate" if report.verified
                      else counts.most_common(1)[0][0] if counts else "no_eligible_source")

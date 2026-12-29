@@ -422,7 +422,7 @@ class V1ToolResultCompressionSettings(BaseModel):
 class V1CompressionSettings(BaseModel):
     record_templates_shadow: bool = Field(
         default=False, strict=True,
-        description="Measure record templates on deterministic message inputs without returning the candidate.",
+        description="Measure templates in user, developer and system text only. Excludes tools and never returns the candidate.",
     )
     mode: CompressionMode | None = Field(
         default=None,

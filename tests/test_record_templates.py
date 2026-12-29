@@ -319,7 +319,7 @@ def test_shadow_selects_one_detector_per_source_and_respects_roles(service):
     ] + [{"role": "user", "content": lines()}, {"role": "user", "content": cards()}]
     result = shadow_messages(messages)
     report = result.template_shadow
-    assert report.numeric_sections == report.fields_sections == 1
+    assert report.numeric_sections == 3 and report.fields_sections == 1
     assert report.verified and report.candidate_tokens < result.output_tokens
     assert "Record templates" not in str(result.messages)
     assert shadow_messages(messages, aggressiveness=0).template_shadow.reason == "protected"
@@ -328,28 +328,62 @@ def test_shadow_selects_one_detector_per_source_and_respects_roles(service):
     assert shadow_messages(messages).template_shadow.reason == "protected"
 
 
-def test_shadow_tool_limits_are_separate_from_delivery(service):
-    def tool(content):
-        messages = [{"role": "tool", "tool_call_id": "t", "content": content}]
-        result = shadow_messages(messages)
-        assert result.messages == messages and result.tokens_saved == 0
-        return result.template_shadow
-    assert tool(lines(40)).reason == "tool_below_min_tokens"
-    assert tool('{"text":"protected"}').reason == "tool_protected"
+@pytest.mark.parametrize("role", ["developer", "system", "user"])
+@pytest.mark.parametrize("native", [False, True])
+def test_shadow_text_roles_preserve_baseline_and_respect_overrides(service, role, native):
+    content = [{"type": "input_text" if native else "text", "text": lines()}]
+    messages = [{"role": role, "content": content}]
+    def run(enabled, **settings):
+        options = dict(mode="deterministic", record_templates_shadow=enabled, **settings)
+        if native:
+            return main.compress_v1_responses(V1ResponsesCompressRequest(
+                input=messages, compression_settings=options))
+        return main.compress_v1_messages(V1MessagesCompressRequest(
+            messages=messages, compression_settings=options))
+
+    baseline, shadow = run(False), run(True)
+    assert baseline.template_shadow is None
+    assert shadow.compressed_request == baseline.compressed_request
+    assert shadow.tokens_saved == baseline.tokens_saved
+    assert shadow.template_shadow.reason == "candidate"
+    assert shadow.template_shadow.numeric_sections == 1
+    assert run(True, aggressiveness={role: 0}).template_shadow.reason == "protected"
+    messages.insert(0, {"role": "system", "content": "Return exactly as provided"})
+    assert run(True).template_shadow.reason == "protected"
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_shadow_never_profiles_tools_or_assistant(service, native):
     large = lines(900)
-    report = tool(large)
-    assert report.reason == "tool_reduction_limit_exceeded" and report.verified
-    assert report.opportunity_tokens > 0 and report.candidate_tokens == report.baseline_tokens
-    # A small repetitive run amid unchanged plain text can fit under the cap.
-    allowed = tool(lines(200) + "\n" + "ordinary narrative " * 4300)
-    assert allowed.reason == "candidate" and allowed.verified
-    assert 0 < allowed.opportunity_tokens <= 0.15 * allowed.baseline_tokens
-    assert allowed.candidate_tokens == allowed.baseline_tokens - allowed.opportunity_tokens
-    native = main.compress_v1_responses(V1ResponsesCompressRequest(
-        input=[{"type": "function_call_output", "call_id": "a", "output": large}],
-        compression_settings={"mode": "deterministic", "record_templates_shadow": True},
-    ))
-    assert native.template_shadow.reason == "no_eligible_source" and not native.tokens_saved
+    tools = [{"type": "function", "name": "example", "description": large}]
+    items = [{"role": "assistant", "content": large}]
+    if native:
+        items.extend([
+            {"type": "function_call_output", "call_id": "a", "output": large},
+            {"type": "function_call", "name": "example", "call_id": "a", "arguments": large},
+        ])
+    else:
+        items.extend([
+            {"role": "tool", "tool_call_id": "a", "content": large},
+            {"role": "tool", "tool_call_id": "b", "content": "Return exactly as provided"},
+            {"role": "function", "name": "example", "content": large},
+        ])
+
+    def measure():
+        settings = dict(mode="deterministic", record_templates_shadow=True)
+        if native:
+            return main.compress_v1_responses(V1ResponsesCompressRequest(
+                input=items, tools=tools, compression_settings=settings)).template_shadow
+        return main.compress_v1_messages(V1MessagesCompressRequest(
+            messages=items, tools=tools, compression_settings=settings)).template_shadow
+
+    excluded = measure()
+    assert excluded.reason == "no_eligible_source"
+    assert not excluded.verified and not excluded.opportunity_tokens
+    items.append({"role": "developer", "content": cards()})
+    mixed = measure()
+    assert mixed.reason == "candidate" and mixed.fields_sections == 1
+    assert mixed.numeric_sections == 0 and mixed.reasons == {"candidate": 1}
 
 
 def test_template_shadow_fails_open_and_discards_partial_measurement(service, monkeypatch):
