@@ -17,3 +17,6 @@ edge/dist/
 edge/.dev.vars
 edge/wrangler-tail.tmp.log*
 data/public-benchmarks/
+
+# Generated long-text benchmark runs and reports
+/outputs/longtext-*/

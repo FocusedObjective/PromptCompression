@@ -293,3 +293,40 @@ def test_frontend_cost_calculator_matches_python_for_cache_writes_and_long_conte
         )
         assert observed["total"] == pytest.approx(expected["total"])
         assert observed["input"] == pytest.approx(expected["input_total"])
+
+
+def test_dataset_selection_keeps_cost_and_quality_population_aligned():
+    import shutil
+    import subprocess
+
+    if not shutil.which('node'):
+        pytest.skip('Node not installed')
+    template = (Path(__file__).resolve().parents[1] / 'scripts/benchmark_report.html').read_text(encoding='utf-8')
+    selector = 'function matchesSelection' + template.split('function matchesSelection', 1)[1].split('\nfunction modelProjectionRows', 1)[0]
+    program = "let settings={workload:'all',dataset:'longbench/qasper','compression-scope':'all'};const $=id=>({value:settings[id]});\n" + selector
+    program += "\nconst cases=[{kind:'Prose',dataset:'longbench/qasper'},{kind:'Prose',dataset:'longbench/qmsum'},{kind:'JSON',dataset:'toon/analytics'}];"
+    program += "console.log(JSON.stringify([cases.filter(matchesSelection).length,(settings={workload:'Prose',dataset:'all','compression-scope':'all'},cases.filter(matchesSelection).length),(settings={workload:'JSON',dataset:'longbench/qasper','compression-scope':'all'},cases.filter(matchesSelection).length)]));"
+    result = subprocess.run(['node', '-e', program], capture_output=True, text=True, check=True)
+    assert json.loads(result.stdout) == [1, 2, 0]
+    assert template.count('D.cases.filter(matchesSelection)') == 2
+
+
+def test_shared_evidence_is_lossless_and_avoids_marker_collisions(tmp_path):
+    import copy
+    import shutil
+    import subprocess
+    from scripts.render_benchmark_report import intern_report_strings
+    if not shutil.which('node'):
+        pytest.skip('Node not installed')
+    long='Résumé 日本語 </script> & exact source evidence. '*100
+    original={'source':long,'answers':[long,{'quote':long},None,True,3.5],
+              'literal':{'__pc_string_id__':0},'literal_two':{'__pc_string_id___':1}}
+    before=copy.deepcopy(original);packed=intern_report_strings(original)
+    assert original==before and packed['marker'] not in ['__pc_string_id__','__pc_string_id___']
+    path=tmp_path/'packed.json';path.write_text(json.dumps(packed),encoding='utf-8')
+    template=(Path(__file__).resolve().parents[1]/'scripts/benchmark_report.html').read_text(encoding='utf-8')
+    restore='function restoreReportStrings'+template.split('function restoreReportStrings',1)[1].split('\nwindow.__benchmarkReportReady',1)[0]
+    program="const fs=require('fs');\n"+restore+"\nconsole.log(JSON.stringify(restoreReportStrings(JSON.parse(fs.readFileSync(process.argv[1],'utf8')))));"
+    result=subprocess.run(['node','-e',program,str(path)],capture_output=True,text=True,encoding='utf-8',check=True)
+    assert json.loads(result.stdout)==original
+    assert len(json.dumps(packed))<len(json.dumps(original))

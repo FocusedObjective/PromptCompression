@@ -150,6 +150,11 @@ def export_review(directory: Path, manifest: dict, pricing: dict) -> dict:
 
 
 def main():
+    # The former single-Luna workflow is retained for explicit historical replay.
+    if "--legacy-single-judge" not in sys.argv:
+        from scripts.quality_validation import main as validate_main
+        return validate_main()
+    sys.argv.remove("--legacy-single-judge")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)

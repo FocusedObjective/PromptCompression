@@ -1,0 +1,18 @@
+{
+  "schema": "benchmark-pricing.v1",
+  "model": "gpt-6.1-sol",
+  "currency": "USD",
+  "as_of": "2026-11-08",
+  "tier": "standard",
+  "input_per_million": 2.0,
+  "cached_input_per_million": 0.1,
+  "output_per_million": 10.0,
+  "cache_write_30m_per_million": 2.5,
+  "cache_write_12h_per_million": 5.0,
+  "long_context_threshold": 272000,
+  "long_context_input_multiplier": 2.0,
+  "long_context_output_multiplier": 1.5,
+  "compression_saved_tokens_per_million": 0.3,
+  "sources": ["https://developers.openai.com/api/docs/pricing", "https://developers.openai.com/api/docs/models/gpt-6.1-sol"],
+  "notes": ["Offline validator API-equivalent usage costs; independent of subscription charges and production savings. Reasoning is included in reported total output tokens, never added twice."]
+}

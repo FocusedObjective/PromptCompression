@@ -82,7 +82,7 @@ def normalized_em(answer: str, references: list[str]) -> float:
 def read_answer(directory: Path, result: dict[str, Any]) -> str | None:
     if result.get("status") != "ok":
         return None
-    path = (directory / result["artifact_dir"] / "answer.txt").resolve()
+    path = (directory / result["artifact_dir"].replace("\\", "/") / "answer.txt").resolve()
     if not path.is_relative_to(directory.resolve()):
         raise ValueError("Answer path escapes the run directory")
     answer = path.read_text(encoding="utf-8")
@@ -109,10 +109,41 @@ def pack_bytes_as_text(value: bytes) -> str:
     return "".join(characters)
 
 
+def intern_report_strings(value: Any) -> Any:
+    """Losslessly share repeated long evidence strings before gzip compression."""
+    from collections import Counter
+
+    counts: Counter[str] = Counter()
+    singleton_keys = set()
+    def scan(item):
+        if isinstance(item, str) and len(item) >= 160:
+            counts[item] += 1
+        elif isinstance(item, list):
+            for child in item: scan(child)
+        elif isinstance(item, dict):
+            if len(item) == 1: singleton_keys.update(item)
+            for child in item.values(): scan(child)
+    scan(value)
+    strings = [s for s, count in counts.items() if count > 1]
+    if not strings:
+        return value
+    marker = "__pc_string_id__"
+    while marker in singleton_keys:
+        marker += "_"
+    lookup = {s: i for i, s in enumerate(strings)}
+    def encode(item):
+        if isinstance(item, str):
+            return {marker: lookup[item]} if item in lookup else item
+        if isinstance(item, list): return [encode(child) for child in item]
+        if isinstance(item, dict): return {key: encode(child) for key, child in item.items()}
+        return item
+    return {"schema": "benchmark-string-table.v1", "marker": marker, "strings": strings, "value": encode(value)}
+
+
 def attach_semantic_review(data: dict[str, Any], path: Path) -> None:
     review = json.loads(path.read_text(encoding="utf-8"))
     expected = sum(len(v["calls"]) for c in data["cases"] for v in c["variants"])
-    if (review["mapped_results"] != expected or review["expected_results"] != expected
+    if (review.get("complete") is False or review["mapped_results"] != expected or review["expected_results"] != expected
             or review["review_calls"] != review["expected_review_calls"]
             or review["statuses"] != {"ok": review["review_calls"]}
             or set(review["source_manifest_hashes"]) != {r["manifest_sha256"] for r in data["runs"]}):
@@ -127,6 +158,9 @@ def attach_semantic_review(data: dict[str, Any], path: Path) -> None:
                 if sha256(call["answer"]) != row["answer_sha256"]:
                     raise ValueError("Semantic review answer hash mismatch")
                 call["semantic_review"] = {key: row[key] for key in ("answer_id", "verdict", "score", "rationale", "evidence")}
+                for key in ("validation_status", "primary_review", "secondary_review"):
+                    if key in row:
+                        call["semantic_review"][key] = row[key]
     data["semantic_review"] = {key: value for key, value in review.items() if key != "results"}
     data["semantic_review"]["source_file_sha256"] = sha256(path.read_text(encoding="utf-8"))
     data["generated_at"] = utc_now()
@@ -346,7 +380,7 @@ def render_report(data: dict[str, Any], out: Path) -> None:
         ],
     }
     payload = (
-        json.dumps(inline_data, ensure_ascii=False, allow_nan=False)
+        json.dumps(intern_report_strings(inline_data), ensure_ascii=False, allow_nan=False)
         .replace("<", "\\u003c")
         .replace("&", "\\u0026")
     )

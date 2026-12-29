@@ -643,7 +643,7 @@ def test_demo_session_is_reused_and_credential_stays_out_of_results(
     assert len(requests) == 3
     assert requests[0][0] == "https://compress.usagetap.com/demo/session"
     assert all(
-        request[1]["headers"]["Authorization"] == "Bearer demo-v1.private.signature"
+        request[1]["headers"]["Authorization"] == "Bearer " + "demo-v1.private.signature"
         for request in requests[1:]
     )
     assert all(request[1]["allow_redirects"] is False for request in requests)

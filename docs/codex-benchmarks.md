@@ -362,36 +362,197 @@ The HTML report includes GPT-6.1 Sol, GPT-6 Astra and Claude Opus 5.5 cost-only 
 Published standard rates and source URLs are frozen in `data/benchmark_pricing_projections.json` (override with `--projection-pricing`). This separate catalog does not relax the measured model's strict price-card match. The projections use cold uncached requests, no cache writes, exhausted compression allowance and a compression fee on each request. Workload and compression filters apply; custom Terra price/cache/allowance/reuse controls affect the Terra ledger only. Cached rates are shown for reference. The report also exports `report-model-projections.csv` with every model, task, variant, repeat, frozen count and before/after cost component.
 
 
-## Supplemental semantic review
+## Source-aware quality validation
 
-`scripts/semantic_review.py` reviews saved answers through subscription-authenticated
-Codex with **GPT-6 Luna, low reasoning**. It freezes one blinded batch per question,
-shares the original source context and references, withholds conditions and lexical
-scores, and deduplicates exact answer strings within each question. One judgment
-per distinct answer maps back to every original condition/repeat. It does not
-recompress inputs or regenerate benchmark answers.
+Answer generation remains **GPT-6.1 Terra, medium reasoning**. The validation
+entrypoint, `scripts/semantic_review.py`, now defaults to **Terra, low reasoning**
+for screening and **Sol, low reasoning** for flagged full-question batches.
+No compression level, task prompt, official scorer or frozen observation changes.
 
 ```powershell
 .venv/Scripts/python.exe scripts/semantic_review.py `
   --report outputs/terra-full-benchmark-20261108-195352/report.json `
-  --out data/public-benchmarks/terra-full-20261108-195352/semantic-review
-
-.venv/Scripts/python.exe scripts/render_benchmark_report.py `
-  --run-dir data/public-benchmarks/terra-full-20261108-195352/run `
-  --semantic-review data/public-benchmarks/terra-full-20261108-195352/semantic-review/semantic-review.json `
-  --out outputs/terra-full-benchmark-20261108-195352/report.html
+  --out data/public-benchmarks/quality-validation-v2
 ```
 
-Successful frozen reviews are reused on resume. Failed or interrupted reviews stop
-without automatic retries or model substitution. Verdicts are correct (1), partly
-correct (0.5), incorrect (0), or uncertain (unscored). Comparison means use only
-matched pairs where both verdicts are scored, with uncertainty coverage shown.
-These are supplemental judgments by one model at low reasoning, not official
-benchmark scores or independent repeated reviews. Official scores and answer hashes
-are preserved. Every rationale and evidence description is inspectable.
+Use a new output directory. Never overwrite the committed historical report.
+`--prepare-only` freezes the blinded inputs without model calls. `--max-calls`
+limits new review calls including calibration; rerunning the same command resumes
+successful saved calls. `--report-only` rebuilds derived files without model calls.
+`--confirm-all` asks Sol-low to check every question batch, useful for calibration
+and auditing a newly introduced validation policy. Normal screening escalates
+lexical declines, negative or uncertain judgments, ambiguous coverage, source
+citation problems, or inconsistent issue descriptions. Primary-only successes
+remain explicitly labeled and are not represented as two-judge agreement.
 
-The HTML adds a separate semantic review chart and table, and reviewer verdicts
-alongside the saved answers. `semantic-review.csv` and `review-costs.csv` retain
-all mappings and costs. Luna review usage is priced separately as offline
-evaluation overhead using `data/benchmark_pricing_luna.json`; it does not change
-the production prompt savings estimates.
+Every run first checks both judges against four fixed calibration answers: a
+short correct answer, an expanded correct answer, and two deliberately false
+temporal claims. Failed calibration leaves validation incomplete; failed calls,
+interrupted directories and unavailable requested models stop without automatic
+retry or substitution. All calls retain subscription authentication and the
+existing isolated, tool-free CLI configuration. No compressor or answer-generation
+call is made by validation.
+
+Each question has one frozen candidate batch. Terra and Sol see byte-identical
+original context, question, references, answer text/IDs/order and schema, without
+condition labels or lexical scores. Exact duplicate answers within a question
+share a judgment and map back to their original repeats. A lower lexical score
+is an escalation signal, never itself a semantic failure. Official scores and
+answer hashes are preserved unchanged.
+
+Negative judgments must name a concrete issue, quote the implicated answer
+phrase and cite stable source-span IDs. Joining the supplied source spans
+reconstructs the complete original source exactly. The program extracts exact
+source quotes from those IDs, avoiding transcription/paraphrasing errors by a
+judge. Unknown or empty IDs, and mismatched answer quotes, remain unscored.
+An exact quote is traceable evidence, not a proof of entailment. Optional summary
+coverage and ambiguous interpretations remain uncertain. Two negative judges
+must agree on a material issue as well as the verdict before it is labeled a
+corroborated answer issue. Disagreements remain unscored and visible, rather than
+being settled automatically in favor of the second judge.
+
+Matched original-input repeats are required. The output separates:
+
+- Official lexical overlap changes (preserved QA F1, ROUGE-L, etc.).
+- Primary-only or two-judge agreed correctness, with explicit coverage.
+- Corroborated answer errors, unresolved judgments and quote-check failures.
+- Identical-input generation/format variance.
+- Answer errors where the cited source evidence is still present after compression.
+- Suspected information loss that requires source review. Missing literal text
+  does not prove that its meaning was lost; no automatic causal guarantee is made.
+
+`semantic-review.json` (v2), `semantic-review.csv`, `pair-assessments.csv` and
+`review-usage.json` retain every verdict, rationale, quote check, control and cost.
+The report renderer accepts both historical v1 reviews and v2 validation. It shows
+unresolved coverage, both judges' rationales, and source-aware pair classifications
+separately from official lexical metrics. Evaluation costs use the matching Terra
+and Sol price cards and include total reported output including reasoning once;
+they are offline API-equivalent diagnostics, not subscription invoice charges.
+
+For explicit reproduction of the former single-Luna reviewer, use
+`--legacy-single-judge`. Its historical rubric and scores are retained. That
+legacy mode does not supply the new source-aware validation safeguards.
+
+## Expanded long-text benchmark
+
+The expanded cohort uses 100 LongBench questions: 20 each from Qasper, HotpotQA,
+MuSiQue, QMSum and MultiNews. It uses the same pinned source revision and seed 42,
+with no outcome-based selection or context truncation. The 100 questions share
+97 distinct source contexts. JSON is outside this cohort.
+
+Original, deterministic-only and full model-force compression at aggressiveness
+0.50 each receive three Terra-medium answers: 900 planned answer calls. Prepare
+all inputs first through the public compressor with the existing local credential.
+The source-aware Terra-low/Sol-low validator preserves official QA F1/ROUGE-L,
+checks source citations and leaves disagreements unresolved.
+
+```powershell
+.venv/Scripts/python.exe scripts/expanded_longtext_benchmark.py protocol
+.venv/Scripts/python.exe scripts/expanded_longtext_benchmark.py run
+.venv/Scripts/python.exe scripts/expanded_longtext_benchmark.py build
+.venv/Scripts/python.exe scripts/expanded_longtext_benchmark.py package
+```
+
+These commands use `data/public-benchmarks/longtext-expanded-20261108` by default.
+The `run` command requires its complete `prepared/manifest.json`, partitions it
+without changing prompts, then executes five disjoint dataset runs with at most
+three concurrent CLI calls. Each dataset keeps its own seeded shuffled order,
+raw answers and validation logs. Wall times include contention and are not a
+controlled serving-latency comparison. No retries or model substitutions occur
+automatically. Successful calls can be resumed using unchanged frozen settings;
+failed calls require investigation. Every dataset calibrates both validators.
+
+The combined report retains every case, official score, unresolved judgment,
+source citation and identical-input control. Investigations of suspected losses
+and any gentler-compression or stronger-model follow-ups remain separate from
+the frozen main cohort. Repeated answers are not independent source documents.
+
+The report's main view measures **accepted model compressions** against the
+matching original-input controls. It separately exposes integrity-triggered
+fallbacks, explicit skips, and the complete workload. Group membership comes
+only from frozen preparation decisions, never from answer quality or savings.
+Accepted attempts with zero savings stay in their group. The overall workload
+figure remains visible beside conditional savings, with counts and coverage.
+This makes selective preservation part of the measured product behavior while
+keeping conditional results distinct from results across every request.
+
+The completed study also retains a separate, outcome-selected two-case news
+investigation in `diagnostics/targeted-regressions`. It makes 48 fresh answer
+calls: Terra medium at original/0.50/0.45/0.30, and Terra high plus Sol high at
+original/0.50, with three repeats. Four new public compression requests freeze
+the gentler inputs; 0.50 text is reused. One blinded candidate batch per question
+deduplicates answers across settings. The validation screening anchor is Terra
+medium; reported diagnostic deltas use each model's own matched original
+controls. These tuned subset results never replace the main cohort.
+
+The full portable report and complete JSON evidence remain separate files.
+Repeated long evidence strings are shared losslessly inside the HTML payload;
+the runtime checker verifies exact reconstruction against the JSON sidecar,
+all scope/dataset/condition selections, and every source inspector. The compact
+`summary.html` is available for hosts whose inline previews cannot load the full
+report. Archive creation scans every member for credentials and verifies its
+checksums, including the original interrupted-call records and code snapshots.
+
+The same two confirmed news regressions also have separate 0.25 and 0.15
+follow-ups. Each setting makes two compression requests and 12 fresh
+Terra-medium answer calls: original and candidate inputs, three repeats per
+case. Both source-aware judges check every answer batch, with fresh calibration.
+The compact comparisons retain the frozen earlier settings; source audits
+distinguish accepted compression from integrity-protected original-text
+fallbacks. These outcome-selected cases cannot estimate full-cohort quality.
+
+```powershell
+.venv/Scripts/python.exe scripts/benchmark_aggressiveness_followup.py all --aggressiveness 0.15
+```
+
+This writes `data/public-benchmarks/longtext-aggressiveness-015-20261109` and
+`outputs/longtext-aggressiveness-015-20261109`. Inspect the saved source and
+answers, add `source-audit.json` to the working directory, then run `build` and
+`package` with the same setting. Packaging verifies member checksums and scans
+for credentials. The original studies and their archives remain unchanged.
+
+## Complete website report
+
+```powershell
+.venv/Scripts/python.exe scripts/render_benchmark_website.py
+node scripts/check_benchmark_report.mjs outputs/longtext-benchmark-website-20261109/explore.html
+```
+
+The website bundle lives in `outputs/longtext-benchmark-website-20261109`.
+Its historical directory name is retained, but the report now prominently
+includes two separate cohorts: all 10 structured JSON tasks from the earlier
+benchmark and the expanded 100-task long-text study. There is no pooled savings
+average. JSON structural compression remains in its own averages even when the
+lossy model stage is skipped; this is different from a whole-input prose skip.
+`index.html` is the full report, with a TL;DR, cost and token summaries,
+answer-correctness counts, all five datasets, protection decisions, targeted
+follow-ups, deeper source analysis and the complete 100-input summary ledger.
+Answer correctness leads the quality discussion; source damage is a secondary
+diagnostic. Unresolved comparisons remain explicit. Neither incorrect answers
+nor zero-saving accepted attempts are removed from conditional savings.
+
+The preservation section lists the recorded reasons for all 56 guard fallbacks
+and the explicit policy skip, with a reason on each preserved input in the
+100-input ledger. `preservation-decisions.csv` exports those 57 decisions.
+Counts use the first reported reason per input, not answer repeats. The report
+highlights the demonstrated Mali fallback success separately from the single
+conservative exact-output policy match; it does not claim that all preservation
+decisions represent proven answer errors prevented.
+
+`json-explore.html` retains all 10 JSON examples and all four conditions, with
+the strike-through viewer and complete saved answers. The JSON cohort's 120
+existing answers were revalidated using the same source-aware Terra-low/Sol-low
+method, with both judges checking all 10 question batches and calibration: 22
+new review calls, no new compression or answer generation. Exact structural
+checks using the pinned upstream TOON decoder confirm 30/30 transformed
+representations reconstruct their original JSON values. `json-quality-evidence`
+retains the complete revalidation and round-trip evidence.
+
+`explore.html` retains the full long-text interactive evidence, including the later 0.25
+and 0.15 studies. Input links select the corresponding evidence case. The
+complete JSON and cost CSV remain downloadable. `website-report.zip` contains
+the report, explorer, calculation receipt, code snapshots and byte-identical
+copies of the three long-text archives plus the original JSON-source study.
+Upload the extracted directory
+together, using `index.html` as the entry point. No new model calls, API keys,
+server or build step are needed to view it. No website publication is performed.
