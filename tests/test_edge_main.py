@@ -94,6 +94,78 @@ def edge_dependencies(monkeypatch):
     edge_main.core.message_content_cache.clear()
 
 
+@pytest.mark.parametrize("endpoint", ["messages", "responses"])
+@pytest.mark.parametrize("edge", [False, True])
+def test_template_shadow_never_replaces_the_baseline(endpoint, edge, edge_dependencies, monkeypatch):
+    _, metering, origin = edge_dependencies
+    monkeypatch.setattr(edge_main.core.compression_service, "estimate_compression_tokens",
+                        lambda text, *args: token_estimator.TokenEstimate(len(text), "test", True))
+    text = "\n".join(f"Invoice batch for account {i:06} completed after {i} ms" for i in range(120))
+    items = [{"role": "user", "content": text}]
+    if endpoint == "responses":
+        items.insert(0, {"type": "function_call_output", "call_id": "id", "output": text})
+        items[1]["content"] = [{"type": "input_text", "text": text}]
+    key = "messages" if endpoint == "messages" else "input"
+    client = TestClient(edge_main.app if edge else edge_main.core.app)
+
+    def send(shadow):
+        settings = {"mode": "deterministic"}
+        if shadow:
+            settings["record_templates_shadow"] = True
+        response = client.post(
+            f"/v1/{endpoint}/compress", headers={"Authorization": "Bearer cmp-test-key"},
+            json={key: items, "compression_settings": settings, "runtime_result_callback": {"call_id": "x"}},
+        )
+        assert response.status_code == 200, response.text[:100]
+        if shadow:
+            assert response.headers["Cache-Control"] == "no-store"
+            assert response.headers["X-Compression-Cache"] == "bypass"
+        return response.json()
+
+    baseline = send(False)
+    assert "template_shadow" not in baseline
+    for _ in range(2):
+        shadow = send(True)
+        assert shadow["compressed_request"] == baseline["compressed_request"]
+        assert "runtime_result_callback" not in shadow["compressed_request"]
+        assert shadow[key] == items
+        assert shadow["tokens_saved"] == baseline["tokens_saved"] == 0
+        report = shadow["template_shadow"]
+        assert report["verified"] and report["reason"] == "candidate"
+        assert report["numeric_sections"] == 1 and report["matched"] == 120
+        assert report["baseline_tokens"] == shadow["output_tokens"]
+        assert report["baseline_tokens"] - report["candidate_tokens"] == report["opportunity_tokens"] > 0
+        assert "Invoice" not in json.dumps(report)
+    assert not origin.calls and len(metering.calls) == 3
+
+
+def test_record_template_experiment_stays_local_and_uncached(edge_dependencies, monkeypatch):
+    from app.record_templates import decode_records
+
+    _, _, origin = edge_dependencies
+    monkeypatch.setattr(
+        edge_main.core.compression_service, "estimate_compression_tokens",
+        lambda text, profile: token_estimator.TokenEstimate(len(text.split()), "test", True),
+    )
+    source = "\n".join(f"Invoice run for account {i} returned status 200 after {i+10} ms" for i in range(90))
+    response = TestClient(edge_main.app).post(
+        "/compress",
+        headers={"Authorization": "Bearer cmp-test-key", "Cache-Control": "no-store"},
+        json={"text": source, "mode": "deterministic", "experiment_profile": "record_templates_numeric_v1",
+              "include_diagnostics": True, "aggressiveness": 0.25},
+    )
+    assert response.status_code == 200
+    assert response.headers["x-edge-decision"] == "local-deterministic"
+    assert response.headers["x-compression-cache"] == "bypass"
+    assert response.headers["cache-control"] == "no-store"
+    assert origin.calls == []
+    body = response.json()
+    assert decode_records(body["compressed_text"]) == source
+    transforms = body["diagnostics"]["analytics"]["deterministic_transforms"]
+    template = next(t for t in transforms if t["transform"] == "record_templates")
+    assert template["record_counts"] == {"sections": 1, "templates": 1, "matched": 90, "literal": 0}
+
+
 def test_v1_default_is_local_and_matches_full_api_deterministic(edge_dependencies):
     _authorization, _metering, origin = edge_dependencies
     request = V1CompressRequest(

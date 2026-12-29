@@ -4,6 +4,12 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 
+RECORD_TEMPLATE_PROFILES = {
+    "record_templates_numeric_v1": "numeric",
+    "record_templates_fields_v1": "fields",
+}
+
+
 @dataclass(frozen=True)
 class ExperimentProfile:
     """Allowlisted benchmark-only compression configuration."""
@@ -38,6 +44,7 @@ class ExperimentProfile:
 
 
 _PROFILES = {
+    **{name: ExperimentProfile(profile_id=name) for name in RECORD_TEMPLATE_PROFILES},
     "baseline": ExperimentProfile(profile_id="baseline"),
     "critical_clause_shielding_off_ablation": ExperimentProfile(
         profile_id="critical_clause_shielding_off_ablation",

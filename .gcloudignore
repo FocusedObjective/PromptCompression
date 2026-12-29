@@ -1,8 +1,11 @@
 .git
 .agents
 .codex
+.codex-hotfix-*
 .env
 .env.local
+*.local.txt
+*.log
 .env.example
 .venv
 .dockerignore
@@ -31,3 +34,4 @@ models/*
 outputs
 reports
 data/benchmarks
+data/public-benchmarks

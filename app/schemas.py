@@ -3,6 +3,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.analytics import DetailedAnalytics
+from app.template_shadow import TemplateShadow
 from app.experiment_profiles import EXPERIMENT_PROFILE_IDS
 from app.token_estimator import REGEX_TOKEN_ESTIMATOR
 
@@ -419,6 +420,10 @@ class V1ToolResultCompressionSettings(BaseModel):
 
 
 class V1CompressionSettings(BaseModel):
+    record_templates_shadow: bool = Field(
+        default=False, strict=True,
+        description="Measure record templates on deterministic message inputs without returning the candidate.",
+    )
     mode: CompressionMode | None = Field(
         default=None,
         description=(
@@ -604,6 +609,7 @@ class V1MessageCompressionStats(BaseModel):
 
 
 class V1MessagesCompressResponse(BaseModel):
+    template_shadow: TemplateShadow | None = Field(default=None, exclude_if=lambda value: value is None)
     compressed_request: dict[str, Any]
     messages: list[dict[str, Any]]
     input_tokens: int
@@ -684,6 +690,7 @@ class V1ResponseItemCompressionStats(BaseModel):
 
 
 class V1ResponsesCompressResponse(BaseModel):
+    template_shadow: TemplateShadow | None = Field(default=None, exclude_if=lambda value: value is None)
     compressed_request: dict[str, Any]
     input: str | list[Any]
     input_tokens: int

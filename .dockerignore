@@ -7,7 +7,11 @@ pytest-tmp
 .git
 .agents
 .codex
+.codex-hotfix-*
 .env
+.env.local
+*.local.txt
+*.log
 .env.example
 .gcloudignore
 .gitignore
@@ -33,3 +37,4 @@ edge/.dev.vars
 outputs
 reports
 data/benchmarks
+data/public-benchmarks

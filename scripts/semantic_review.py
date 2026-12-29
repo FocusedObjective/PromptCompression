@@ -81,12 +81,12 @@ def validate_reviews(value: dict, ids: list[str]) -> list[dict]:
     return [{**r, "score": SCORES[r["verdict"]]} for r in reviews]
 
 
-def execute_review(args, executable: str, env: dict, job: dict, directory: Path) -> dict:
+def execute_review(args, executable: str, env: dict, job: dict, directory: Path, *, schema_factory=review_schema, validator=validate_reviews) -> dict:
     directory.mkdir(parents=True, exist_ok=False)
     write_json(directory / "job.json", {k: v for k, v in job.items() if k != "prompt"})
     (directory / "prompt.txt").write_text(job["prompt"], encoding="utf-8")
     schema = (directory / "schema.json").resolve()
-    write_json(schema, review_schema(job["answer_ids"]))
+    write_json(schema, schema_factory(job["answer_ids"]))
     command = codex_command(executable, args, (directory / "answer.txt").resolve())
     command[-1:-1] = ["--output-schema", str(schema)]
     start = time.perf_counter()
@@ -109,7 +109,7 @@ def execute_review(args, executable: str, env: dict, job: dict, directory: Path)
     if result["status"] == "ok":
         try:
             answer = (directory / "answer.txt").read_text(encoding="utf-8")
-            result["reviews"] = validate_reviews(json.loads(answer), job["answer_ids"])
+            result["reviews"] = validator(json.loads(answer), job["answer_ids"])
             result["answer_sha256"] = sha256(answer)
         except (ValueError, OSError) as exc:
             result.update(status="invalid_review", errors=[str(exc)])

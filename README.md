@@ -228,6 +228,80 @@ the original input unless the transform saves tokens. Use `html_mode: "verbatim"
 to protect the HTML source unchanged. The defaults remain `input_format: "auto"`
 and `html_mode: "visible_text"` for backward compatibility.
 
+#### Record template experiments
+
+For a benchmark with one data sample, send `mode: "deterministic"`,
+`include_diagnostics: true` and one of these `experiment_profile` values to
+`/compress`. The existing authorization and metering rules apply.
+
+- `record_templates_numeric_v1` groups lines with matching literal fragments
+  around numeric values. Recognized IDs and timestamps stay intact.
+- `record_templates_fields_v1` groups blank-line-separated sections with
+  matching ordered field labels. Fields can contain values of different lengths.
+
+Templates run after preprocessing and JSON/TOON selection, before model
+selection. They read original records from eligible prose segments. Code,
+protected blocks and TOON stay on their existing paths. Local boundaries such
+as an instruction line separate runs. Request-wide exact-output directives
+still disable templating.
+
+Each compact run contains its own legend, ordered rows and literal exceptions.
+In mixed inputs, an explicit end marker closes each run. Decoding the assembled
+result must restore the selected text byte-for-byte with other transforms left
+in place. Each run must shrink. The complete result must save at least 128
+tokens and 10% against the smaller of the original and deterministic baseline
+using the service tokenizer. Otherwise the normal deterministic result is
+returned. The `record_templates` entry under
+`diagnostics.analytics.deterministic_transforms` reports the outcome, reason
+and counts, including `record_counts.sections`. Responses bypass caching.
+
+Use only with data samples. Exact software reconstruction does not establish
+equivalent answers or savings with the downstream model's tokenizer. These
+profiles are excluded from default compression and the v1 production settings.
+
+On `/benchmark`, choose **Repeated numeric records** or **Repeated labeled
+sections**. The page selects deterministic mode and deep analytics, then offers
+four synthetic cases per profile. Template wins and extra tokens saved measure
+the incremental benefit over ordinary deterministic processing. The Runs table
+includes the decision, section count and template latency. Switching back to
+another profile restores the previous settings.
+
+The separate answer test uses synthetic data and the existing [Codex benchmark
+runner](docs/codex-benchmarks.md). Run `.venv/Scripts/python.exe scripts/record_template_quality.py`
+to check the fixtures locally. Add `--run --model gpt-6.1-terra --out outputs/record-qa-terra`
+to make subscription model calls. Choose a fresh output directory for each
+model and repeat. Use `--case numeric-839 --case numeric-907` to rerun the two
+counting cases. The manifest freezes the data, questions and answers. Only the
+context, questions and response format go to the model. The Experiments page
+summarizes the recorded pilot and does not start new model calls.
+
+#### Measuring templates in Runtime Compression Shadow
+
+On `/v1/messages/compress` and `/v1/responses/compress` the Gateway can set
+`compression_settings.record_templates_shadow: true` with `mode: "deterministic"`.
+This defaults off. The service still returns and meters the usual deterministic
+result. The separate `template_shadow` report contains counts and reasons only.
+The Gateway sends the original input to the model in Shadow. The service bypasses
+response and content caches and sets `Cache-Control: no-store`.
+
+The experiment measures user text and plain string Chat tool results. It honors
+tool structure checks, the 8,000-token minimum and the 15% reduction limit.
+Native function outputs and non-text parts are excluded. Explicit tool policies
+and tenant force rules disable the experiment. Each source uses the best verified
+numeric or labeled encoding that clears the local token thresholds. The service
+scans at most 32 multiline sources within a 256 KiB budget.
+
+- `baseline_tokens` is the ordinary service output count. `candidate_tokens` is
+  the hypothetical count after tool policy, before Gateway savings and latency checks.
+- `opportunity_tokens` includes verified opportunities blocked by the tool cap.
+  It does not include every repetition or rejected small section.
+- `numeric_sections`, `fields_sections`, `matched`, `literals` and `verified` describe
+  the proposals. `elapsed_ms` is extra evaluation time. `reason` and `reasons`
+  provide the primary result and counts by source. No text enters these fields.
+
+Use the service tokenizer counts for comparison only. A Shadow measurement
+neither reduces the provider request nor tests downstream answer quality.
+
 ### Protection modes
 
 Protection defaults to `hybrid`, which automatically shields machine syntax,

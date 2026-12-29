@@ -12,7 +12,8 @@ from typing import Any
 
 from app.analytics import DetailedAnalytics, build_detailed_analytics
 from app.compression_pipeline import CompressionSegment, PromptPreprocessor
-from app.experiment_profiles import ExperimentProfile, resolve_experiment_profile
+from app.experiment_profiles import RECORD_TEMPLATE_PROFILES, ExperimentProfile, resolve_experiment_profile
+from app.record_templates import TemplateResult, try_template_sections
 from app.gpu_policy import GPU_COMPRESSION_POLICY
 from app.integrity_policy import (
     IntegrityResult,
@@ -1497,7 +1498,7 @@ class PromptCompressionService:
         return CompressionOutputSection(
             text=segment.text,
             kind=segment.kind,
-            compressed=segment.kind in {"json_minified", "toon"},
+            compressed=segment.kind in {"json_minified", "toon", "record_templates"},
             protected=not segment.compressible,
             labeled_tokens=segment_labels,
         )
@@ -3155,16 +3156,6 @@ class PromptCompressionService:
         deterministic_text = "".join(segment.text for segment in segments)
 
         phase_start = time.perf_counter()
-        segment_candidates = [
-            self._compression_candidate_for_segment(segment, target_rate, profile)
-            for segment in segments
-        ]
-        should_compress_segments = [
-            candidate.should_compress for candidate in segment_candidates
-        ]
-        timings["segment_selection_ms"] = _elapsed_ms(phase_start)
-
-        phase_start = time.perf_counter()
         original_estimate = self.estimate_compression_tokens(text, profile)
         preprocessed_estimate = (
             original_estimate
@@ -3182,6 +3173,47 @@ class PromptCompressionService:
             else self.estimate_compression_tokens(deterministic_text, profile)
         )
         timings["token_estimate_ms"] = _elapsed_ms(phase_start)
+
+        phase_start = time.perf_counter()
+        template_result = None
+        detector = RECORD_TEMPLATE_PROFILES.get(resolved_experiment.profile_id)
+        if detector and apply_deterministic_transforms:
+            # Respect the preprocessor's boundaries. A template can replace
+            # prose alongside TOON, but never consumes another transform's output.
+            if compression_mode != COMPRESSION_MODE_DETERMINISTIC:
+                template_result = TemplateResult("unsupported_mode")
+            elif (
+                exact_output_context or input_format != "auto"
+                or profile.force_keep_tokens or profile.force_drop_phrases
+                or literal_placeholdering.placeholder_count
+                or duplicate_wrapper_aliasing.alias_count
+            ):
+                template_result = TemplateResult("inside_protected_span")
+            elif (
+                original_estimate.estimator != deterministic_estimate.estimator
+                or not original_estimate.tokenizer_backed
+                or not deterministic_estimate.tokenizer_backed
+            ):
+                template_result = TemplateResult("tokenizer_unavailable")
+            else:
+                template_result, segments = try_template_sections(
+                    segments, detector=detector,
+                    baseline=min(original_estimate, deterministic_estimate, key=lambda t: t.count),
+                    estimate=lambda value: self.estimate_compression_tokens(value, profile),
+                    deadline=start + latency_budget_ms / 1000 if latency_budget_ms is not None else None,
+                )
+                if template_result.output is not None:
+                    assert template_result.estimate is not None
+                    deterministic_estimate = template_result.estimate
+                    deterministic_text = template_result.output
+        segment_candidates = [
+            self._compression_candidate_for_segment(segment, target_rate, profile)
+            for segment in segments
+        ]
+        should_compress_segments = [
+            candidate.should_compress for candidate in segment_candidates
+        ]
+        timings["segment_selection_ms"] = _elapsed_ms(phase_start)
 
         deterministic_reduction = 0.0
         if original_estimate.count:
@@ -3547,6 +3579,7 @@ class PromptCompressionService:
                     duplicate_wrapper_aliases_enabled=(
                         resolved_experiment.enable_duplicate_wrapper_aliases
                     ),
+                    template_result=template_result,
                     tenant_boilerplate_enabled=tenant_boilerplate_enabled,
                 )
                 if collect_detailed_analytics

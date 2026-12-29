@@ -15,7 +15,8 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, Callable
 
-from app.experiment_profiles import ExperimentProfile
+from app.experiment_profiles import RECORD_TEMPLATE_PROFILES, ExperimentProfile
+from app.record_templates import MIN_RATIO, MIN_SAVED, TemplateResult
 from app.integrity_policy import IntegrityResult, evaluate_integrity
 from app.protected_spans import MACHINE_CRITICAL_SPAN_KINDS
 from app.version import DEPLOYMENT_VERSION
@@ -37,6 +38,7 @@ TRANSFORM_CODES = (
     "exact_duplicate_block_removal",
     "repeated_literal_aliases",
     "duplicate_wrapper_aliases",
+    "record_templates",
     "protected_span_substitution",
     "placeholder_restoration",
 )
@@ -54,6 +56,12 @@ GATE_REASON_CODES = (
     "tenant_configuration_disabled",
     "transform_failed",
     "duplicate_not_structurally_safe_to_remove",
+    "tokenizer_unavailable",
+    "round_trip_failed",
+    "timeout",
+    "limit",
+    "below_threshold",
+    "unsupported_mode",
 )
 
 
@@ -81,6 +89,7 @@ class TransformDiagnostic:
     gate_reason_counts: dict[str, int] = field(default_factory=dict)
     gate_reason_estimated_tokens_saved: dict[str, int] = field(default_factory=dict)
     counterfactual: "CounterfactualDiagnostic | None" = None
+    record_counts: dict[str, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -281,6 +290,7 @@ def build_detailed_analytics(
     duplicate_wrapper_alias_count: int = 0,
     duplicate_wrapper_alias_tokens_saved: int = 0,
     duplicate_wrapper_aliases_enabled: bool = False,
+    template_result: TemplateResult | None = None,
     tenant_boilerplate_enabled: bool = True,
     protection_mode: str = "hybrid",
     integrity_result: IntegrityResult | None = None,
@@ -314,6 +324,31 @@ def build_detailed_analytics(
         duplicate_wrapper_aliases_enabled=duplicate_wrapper_aliases_enabled,
         tenant_boilerplate_enabled=tenant_boilerplate_enabled,
     )
+    if template_result is not None:
+        applied = template_result.output is not None
+        before = force_dropped_text if applied else pipeline_text
+        before_tokens = estimate(before) if applied else post_deterministic_tokens
+        reason = template_result.reason
+        transforms.append(TransformDiagnostic(
+            transform="record_templates",
+            candidate_count=template_result.matched,
+            candidate_characters=len(input_text),
+            candidate_tokens=original_tokens,
+            applied_count=template_result.matched if applied else 0,
+            input_characters=len(before), output_characters=len(pipeline_text),
+            input_tokens=before_tokens, output_tokens=post_deterministic_tokens,
+            tokens_saved=max(0, before_tokens - post_deterministic_tokens),
+            token_delta=post_deterministic_tokens - before_tokens,
+            status="applied" if applied else "no_candidate" if reason == "no_candidate" else "skipped",
+            reason=reason, elapsed_ms=template_result.elapsed_ms,
+            gate_reason_counts={} if applied else {reason: 1},
+            record_counts={
+                "sections": template_result.sections,
+                "templates": template_result.groups,
+                "matched": template_result.matched,
+                "literal": template_result.literals,
+            },
+        ))
     opportunities = _candidate_opportunities(
         service,
         active_preprocessor,
@@ -1069,6 +1104,9 @@ def _provenance(
         "json_value_max_reduction": profile.json_value_max_reduction,
         "json_value_max_values": profile.json_value_max_values,
     }
+    if resolved_experiment.profile_id in RECORD_TEMPLATE_PROFILES:
+        thresholds["minimum_record_template_tokens_saved"] = MIN_SAVED
+        thresholds["minimum_record_template_reduction"] = MIN_RATIO
     config_json = json.dumps(
         {
             "experiment_profile": resolved_experiment.export(),
@@ -1115,6 +1153,7 @@ def _provenance(
             "json_to_toon",
             *( ["html_to_markdown"] if preprocessor.enable_html_markdown else [] ),
             "nocompress_wrapper_handling",
+            *(["record_templates"] if resolved_experiment.profile_id in RECORD_TEMPLATE_PROFILES else []),
             "protected_span_substitution",
             "placeholder_restoration",
         ],

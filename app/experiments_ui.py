@@ -404,7 +404,7 @@ EXPERIMENTS_HTML = """
 <body>
   <main class="shell">
     <header class="masthead">
-      <p class="eyebrow">Evidence ledger · Updated July 15, 2026</p>
+      <p class="eyebrow">Evidence ledger · Updated December 28, 2026</p>
       <h1>Compression experiments, with receipts.</h1>
       <p class="lede">A living record of what we tried, what actually saved tokens, what stayed intact, and what still needs proof. Experiments graduate only when savings are causal, repeatable, tokenizer-positive, and safe on held-out tenant data.</p>
       <nav class="nav-links" aria-label="Primary navigation">
@@ -418,8 +418,8 @@ EXPERIMENTS_HTML = """
     </header>
 
     <section class="snapshot" aria-label="Program snapshot">
-      <div class="metric"><strong>10</strong><span>tracked experiments and safety decisions</span></div>
-      <div class="metric"><strong>7</strong><span>completed evidence cohorts used in the register</span></div>
+      <div class="metric"><strong>11</strong><span>tracked experiments and safety decisions</span></div>
+      <div class="metric"><strong>8</strong><span>completed evidence cohorts used in the register</span></div>
       <div class="metric"><strong>0</strong><span>savings transforms promoted to safe_stack_v1</span></div>
       <div class="metric"><strong>2</strong><span>permanent safety defaults: shielding and rollback</span></div>
     </section>
@@ -444,6 +444,20 @@ EXPERIMENTS_HTML = """
         <p class="section-note">Aggregate savings across alternative arms are never presented as deployable savings.</p>
       </div>
       <div class="run-grid">
+        <article class="run-card" id="record-quality">
+          <div class="run-head"><div><span class="run-kicker">Local pilot · December 28</span><h3>Record template accuracy</h3></div><span class="status revise">Experimental</span></div>
+          <p>Eight synthetic inputs covered numeric logs and labeled tickets. Each model answered the same 62 questions on original, deterministic baseline and templated inputs. We checked exact values against the source data.</p>
+          <div class="run-stats">
+            <div class="run-stat"><strong>62/62</strong><span>Terra on each version</span></div>
+            <div class="run-stat"><strong>61/62</strong><span>Sol on each version</span></div>
+            <div class="run-stat"><strong>1</strong><span>new count error on Sol</span></div>
+          </div>
+          <ul class="run-list">
+            <li>GPT-6.1 Terra and Sol ran through Codex CLI with low reasoning. Both answered all 34 ticket questions correctly.</li>
+            <li>Sol fixed one count and missed another with templates. The new miss did not recur in two follow-ups.</li>
+            <li>These are first-pass results on synthetic inputs. More workloads and repeated trials are needed before rollout.</li>
+          </ul>
+        </article>
         <article class="run-card">
           <div class="run-head"><div><span class="run-kicker">Release matrix</span><h3>Fixed safety corpus</h3></div><span class="status revise">No promotions</span></div>
           <p>Ten fixed cases, three repeats, and four causal conditions per profile on release <strong>2026.07.13.205912</strong>.</p>
@@ -535,6 +549,7 @@ EXPERIMENTS_HTML = """
         <table>
           <thead><tr><th>Experiment</th><th>Status</th><th>What the evidence says</th><th>Next proof</th></tr></thead>
           <tbody>
+            <tr><td>Record templates</td><td><span class="status revise">Run next</span></td><td>The <a href="#record-quality">answer accuracy pilot</a> found identical total scores with one changed count error.</td><td>Vary the number of matches and test held-out logs, joins and tool arguments before activating.</td></tr>
             <tr><td>Final integrity validation &amp; rollback</td><td><span class="status accepted">Permanent default</span></td><td>Rejected model output never counts as savings. The two new cohorts rejected 47 unsafe candidates—35 inline-code and 12 identifier changes—while all 273 completed accepted outputs passed hard-integrity checks.</td><td>Keep unconditional on every model path and continue reporting rollback reasons separately from accepted output.</td></tr>
             <tr><td>Critical-clause shielding</td><td><span class="status accepted">Permanent default</span></td><td>The corrected ablation favored shielding on every operational measure: 624 versus 486 accepted tokens saved, 6 versus 15 rollbacks, and 682 versus 741 ms p50. All categorized downstream checks passed.</td><td>Keep on by default. Retain the off profile only as a benchmark/diagnostic control; rollback remains unconditional.</td></tr>
             <tr><td>Shielding on/off guardrail ablation</td><td><span class="status accepted">Completed</span></td><td>Three repeats of 10 fixed cases produced 120 records with zero errors and zero accepted integrity or downstream failures. The run also exposed and verified the repaired <code>Never imply</code> clause classification.</td><td>No further ablation required before release; extend the clause corpus when new policy verbs appear.</td></tr>
@@ -596,7 +611,7 @@ EXPERIMENTS_HTML = """
     </section>
 
     <footer>
-      <span>Decision evidence spans seven cohorts through July 15, 2026 · focused model revision recorded as local_or_unknown.</span>
+      <span>Decision evidence spans eight cohorts through December 28, 2026 · focused July model revision recorded as local_or_unknown.</span>
       <span>This page is cumulative. Revisions add cohorts; they do not overwrite prior decisions.</span>
     </footer>
   </main>

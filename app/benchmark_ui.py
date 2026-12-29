@@ -451,6 +451,8 @@ BENCHMARK_HTML = """
           <option value="html_markdown_expanded_safe">html_markdown_expanded_safe</option>
           <option value="tenant_boilerplate_exact">tenant_boilerplate_exact</option>
           <option value="duplicate_wrapper_aliases">duplicate_wrapper_aliases</option>
+          <option value="record_templates_numeric_v1" data-records="numeric">Repeated numeric records</option>
+          <option value="record_templates_fields_v1" data-records="fields">Repeated labeled sections</option>
           <option value="safe_stack_v1">safe_stack_v1</option>
         </select>
       </label>
@@ -494,6 +496,13 @@ BENCHMARK_HTML = """
         <input id="includeSectionsInput" type="checkbox">
         Include sections
       </label>
+      <p id="recordHelp" class="field-help" style="grid-column: 1 / -1" hidden>
+        Synthetic records with a rare failure. The preset measures template savings beyond the
+        deterministic baseline, including any JSON or HTML processing. Adjust sizes and ratios
+        before running. This measures compression only. See the
+        <a href="/experiments#record-quality" target="_blank" rel="noopener">answer accuracy pilot</a>
+        for the separate model test.
+      </p>
       <div class="actions">
         <button id="runButton" type="button">Run</button>
         <button class="danger-button" id="stopButton" type="button" disabled>Stop</button>
@@ -527,6 +536,8 @@ BENCHMARK_HTML = """
                 <th>Token est. p50</th>
                 <th>Diagnostics p50</th>
                 <th>Reduction avg</th>
+                <th>Template wins</th>
+                <th>Extra tokens saved avg</th>
               </tr>
             </thead>
             <tbody id="summaryBody"></tbody>
@@ -555,6 +566,10 @@ BENCHMARK_HTML = """
                 <th>Mode</th>
                 <th>Path</th>
                 <th>Gate</th>
+                <th>Template decision</th>
+                <th>Sections</th>
+                <th>Extra tokens saved</th>
+                <th>Template ms</th>
                 <th>Error</th>
               </tr>
             </thead>
@@ -754,6 +769,32 @@ BENCHMARK_HTML = """
       return String(value).padStart(width, "0");
     }
 
+    function recordKind() {
+      return experimentProfileInput.selectedOptions[0]?.dataset.records;
+    }
+
+    function buildRecords(kind, budget, protectedRatio) {
+      const separator = kind === "numeric" ? "\\n" : "\\n\\n";
+      function record(i) {
+        const key = pad(30000 + i, 6);
+        const duration = 40 + (i * 13) % 997;
+        if (kind === "numeric") {
+          return `Invoice run for account ${key} returned status ${i === 23 ? 503 : 200} after ${duration}.50 ms`;
+        }
+        return `Ticket reference: T-${key}\\nAssigned service zone: ${i % 2 ? "West" : "North East"}` +
+          `\\nAccess decision: ${i === 23 ? "denied" : "approved"}\\nElapsed minutes: ${duration}`;
+      }
+      const count = Math.max(1, Math.ceil(budget / estimateTokenCount(record(0))));
+      const records = Array.from({length: count}, (_, i) => record(i));
+      const protectedCount = Math.round(count * protectedRatio);
+      if (protectedCount) {
+        const start = Math.floor((count - protectedCount) / 2);
+        const block = records.splice(start, protectedCount).join(separator);
+        records.splice(start, 0, "<nocompress>" + block + "</nocompress>");
+      }
+      return records.join(separator);
+    }
+
     function buildProse(tokenBudget, protectedRatio) {
       const boundedRatio = Math.max(0, Math.min(1, protectedRatio));
       const plainTokens = estimateTokenCount(plainProseUnit());
@@ -896,10 +937,13 @@ BENCHMARK_HTML = """
       const jsonTokenBudget = Math.floor(targetTokens * jsonRatio);
       const htmlTokenBudget = Math.floor(targetTokens * htmlRatio);
       const proseTokenBudget = Math.max(1, targetTokens - jsonTokenBudget - htmlTokenBudget);
-      const prose = buildProse(proseTokenBudget, protectedProseRatio);
+      const kind = recordKind();
+      const prose = kind
+        ? buildRecords(kind, proseTokenBudget, protectedProseRatio)
+        : buildProse(proseTokenBudget, protectedProseRatio);
       const jsonBlock = buildJsonBlock(jsonTokenBudget);
       const htmlBlock = buildHtmlBlock(htmlTokenBudget);
-      const parts = [
+      const parts = (kind ? [prose, jsonBlock, htmlBlock] : [
         "You are a support operations analyst preparing an escalation brief.",
         "Preserve customer IDs, URLs, dates, retry limits, and hard constraints.",
         "Summarize risk, identify likely blockers, and propose next actions.",
@@ -907,13 +951,14 @@ BENCHMARK_HTML = """
         jsonBlock,
         htmlBlock,
         "Output: executive summary, blockers and owner, next three actions.",
-      ].filter((part) => part);
+      ]).filter((part) => part);
       const text = parts.join("\\n\\n");
       const syntheticInputTokens = estimateTokenCount(text);
       const syntheticJsonTokens = jsonBlock ? estimateTokenCount(jsonBlock) : 0;
       const syntheticHtmlTokens = htmlBlock ? estimateTokenCount(htmlBlock) : 0;
       return {
         case_id: (
+          (kind ? kind + "_" : "") +
           `tok${targetTokens}_json${formatRatio(jsonRatio)}_html${formatRatio(htmlRatio)}` +
           `_protected${formatRatio(protectedProseRatio)}`
         ),
@@ -1153,6 +1198,18 @@ BENCHMARK_HTML = """
       row.fallback_reason = diagnostics.fallback_reason || "";
       row.compression_mode = diagnostics.compression_mode || data.compression_mode || "";
       row.experiment_profile = diagnostics.experiment_profile || data.experiment_profile || "baseline";
+      if (recordKind()) {
+        const transform = analytics.deterministic_transforms?.find(t => t.transform === "record_templates");
+        if (!transform || row.experiment_profile !== row.requested_experiment_profile ||
+            row.compression_mode !== "deterministic") {
+          throw new Error("Missing or mismatched template diagnostics. Check the service version.");
+        }
+        row.template_reason = transform.reason;
+        row.template_applied = transform.status === "applied";
+        row.template_sections = transform.record_counts?.sections ?? 0;
+        row.template_saved = transform.tokens_saved;
+        row.template_ms = transform.elapsed_ms;
+      }
       row.compression_path = diagnostics.compression_path || data.compression_path || "";
       row.deterministic_tokens_saved = diagnostics.deterministic_tokens_saved;
       row.deterministic_reduction = diagnostics.deterministic_reduction;
@@ -1297,11 +1354,11 @@ BENCHMARK_HTML = """
             (left, right) => right[1] - left[1] || left[0].localeCompare(right[0]),
           )[0] || ["-", 0];
           return {
-            case_id: (
-              `tok${targetTokens}_json${formatRatio(Number(jsonRatio))}` +
-              `_html${formatRatio(Number(htmlRatio))}` +
-              `_protected${formatRatio(Number(protectedRatio))}`
-            ),
+            case_id: groupRows[0].case_id,
+            experiment_profile: groupRows[0].requested_experiment_profile,
+            template_wins: okRows.filter(row => row.template_applied).length,
+            template_runs: okRows.filter(row => row.template_reason).length,
+            template_saved_mean: mean(numericValues(okRows, "template_saved")),
             target_tokens: Number(targetTokens),
             json_ratio_target: Number(jsonRatio),
             html_ratio_target: Number(htmlRatio),
@@ -1361,6 +1418,8 @@ BENCHMARK_HTML = """
         appendCell(row, formatMs(item.timing_token_estimate_ms_p50));
         appendCell(row, formatMs(item.timing_diagnostics_ms_p50));
         appendCell(row, formatPercent(item.reduction_mean));
+        appendCell(row, item.template_runs ? `${item.template_wins}/${item.template_runs}` : "-");
+        appendCell(row, item.template_runs ? item.template_saved_mean.toFixed(1) : "-");
         summaryBody.appendChild(row);
       }
       summaryStatus.textContent = summaries.length ? `${summaries.length} cases` : "No results";
@@ -1382,6 +1441,10 @@ BENCHMARK_HTML = """
       appendCell(row, item.compression_mode || "-");
       appendCell(row, item.compression_path || "-");
       appendCell(row, item.model_gate_reason || item.model_gate_decision || "-");
+      appendCell(row, item.template_reason || "-");
+      appendCell(row, item.template_sections ?? "-");
+      appendCell(row, item.template_saved ?? "-");
+      appendCell(row, formatMs(item.template_ms));
       appendCell(row, item.error || "");
       rawBody.appendChild(row);
       runStatus.textContent = `${rows.length} rows`;
@@ -1463,10 +1526,10 @@ BENCHMARK_HTML = """
       repeatsInput.disabled = running;
       warmupInput.disabled = running;
       concurrencyInput.disabled = running;
-      compressionModeInput.disabled = running;
+      compressionModeInput.disabled = running || Boolean(recordKind());
       experimentProfileInput.disabled = running;
-      diagnosticsModeInput.disabled = running;
-      applyDeterministicInput.disabled = running;
+      diagnosticsModeInput.disabled = running || Boolean(recordKind());
+      applyDeterministicInput.disabled = running || Boolean(recordKind());
       latencyBudgetInput.disabled = running;
       allowCpuModelAutoInput.disabled = running;
       minModelCandidateTokensInput.disabled = running;
@@ -1512,6 +1575,27 @@ BENCHMARK_HTML = """
         `${Math.round(Number(protectedProseRatioInput.value) * 100)}%`;
     }
 
+    const presetFields = [compressionModeInput, diagnosticsModeInput, sizesInput, jsonRatiosInput,
+      htmlRatiosInput, repeatsInput, warmupInput, protectedProseRatioInput];
+    let previousSettings;
+    function selectProfile() {
+      const records = Boolean(recordKind());
+      if (records && !previousSettings) {
+        previousSettings = {values: presetFields.map(field => field.value), apply: applyDeterministicInput.checked};
+        const preset = ["deterministic", "detailed", "1500,4000", "0,0.25", "0", "1", "0", "0"];
+        presetFields.forEach((field, i) => { field.value = preset[i]; });
+        applyDeterministicInput.checked = true;
+      } else if (!records && previousSettings) {
+        presetFields.forEach((field, i) => { field.value = previousSettings.values[i]; });
+        applyDeterministicInput.checked = previousSettings.apply;
+        previousSettings = undefined;
+      }
+      document.getElementById("recordHelp").hidden = !records;
+      renderProtectedProseRatio();
+      setRunning(false);
+    }
+    experimentProfileInput.addEventListener("change", selectProfile);
+    selectProfile();
     aggressivenessInput.addEventListener("input", () => {
       aggressivenessValue.textContent = Number(aggressivenessInput.value).toFixed(2);
     });

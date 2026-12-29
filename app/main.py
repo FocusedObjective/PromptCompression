@@ -26,12 +26,14 @@ from app.eval_suite import evaluate_compression, load_eval_cases, quality_passed
 from app.eval_ui import EVAL_HTML
 from app.embed_ui import EMBED_HTML
 from app.experiments_ui import EXPERIMENTS_HTML
+from app.experiment_profiles import RECORD_TEMPLATE_PROFILES
 from app.message_compression import (
     ToolResultCompressionPolicy,
     compress_user_messages,
     estimate_content_token_details,
 )
 from app.responses_compression import compress_responses_input
+from app.template_shadow import measure_templates
 from app.gpu_policy import GPU_COMPRESSION_POLICY
 from app.research_ui import RESEARCH_HTML
 from app.response_cache import LocalResponseCache
@@ -2173,6 +2175,8 @@ def compress_http(
         cacheable=cacheable,
     )
     http_response.headers["X-Compression-Cache"] = cache_status
+    if request.experiment_profile in RECORD_TEMPLATE_PROFILES:
+        http_response.headers["Cache-Control"] = "no-store"
     compression_telemetry.record(
         route="/compress",
         mode=response.compression_mode,
@@ -2452,7 +2456,7 @@ def _compress_v1_messages_response(
     tokens_saved = max(0, input_tokens - output_tokens)
     compression_ratio = 0.0 if output_tokens == 0 else input_tokens / output_tokens
     compressed_request = request.model_dump(
-        exclude={"compression_settings", "tenant_id", "tenant_profile"},
+        exclude={"compression_settings", "tenant_id", "tenant_profile", "runtime_result_callback"},
         exclude_unset=True,
     )
     compressed_request["messages"] = result.messages
@@ -2466,6 +2470,11 @@ def _compress_v1_messages_response(
     )
 
     response = V1MessagesCompressResponse(
+        template_shadow=measure_templates(
+            request, result, compression_service, tenant_profile, baseline_tokens=output_tokens,
+            responses=False, fail_open=fail_open_used,
+            user_enabled=(role_aggressiveness or {}).get("user", aggressiveness) > 0,
+        ),
         compressed_request=compressed_request,
         messages=result.messages,
         input_tokens=input_tokens,
@@ -2614,7 +2623,7 @@ def compress_v1_messages_http(
         cacheable=cacheable,
     )
     http_response.headers["X-Compression-Cache"] = cache_status
-    if response.fail_open_used:
+    if response.fail_open_used or response.template_shadow is not None:
         http_response.headers["Cache-Control"] = "no-store"
     content_hits = sum(stat.content_cache_hits for stat in response.message_stats)
     content_misses = sum(stat.content_cache_misses for stat in response.message_stats)
@@ -2710,7 +2719,7 @@ def _compress_v1_responses_response(
         )
 
     compressed_request = request.model_dump(
-        exclude={"compression_settings", "tenant_id", "tenant_profile"},
+        exclude={"compression_settings", "tenant_id", "tenant_profile", "runtime_result_callback"},
         exclude_unset=True,
     )
     compressed_request["input"] = result.input
@@ -2723,6 +2732,10 @@ def _compress_v1_responses_response(
         request.model,
     )
     response = V1ResponsesCompressResponse(
+        template_shadow=measure_templates(
+            request, result, compression_service, tenant_profile, baseline_tokens=result.output_tokens,
+            responses=True, fail_open=fail_open_used, user_enabled=role_aggressiveness["user"] > 0,
+        ),
         compressed_request=compressed_request,
         input=result.input,
         input_tokens=result.input_tokens,
@@ -2861,7 +2874,7 @@ def compress_v1_responses_http(
         cacheable=cacheable,
     )
     http_response.headers["X-Compression-Cache"] = cache_status
-    if response.fail_open_used:
+    if response.fail_open_used or response.template_shadow is not None:
         http_response.headers["Cache-Control"] = "no-store"
     content_hits = sum(stat.content_cache_hits for stat in response.item_stats)
     content_misses = sum(stat.content_cache_misses for stat in response.item_stats)
@@ -3065,7 +3078,7 @@ def _resolve_v1_tool_result_policy(
 
 
 def _v1_cache_enabled(settings: V1CompressionSettings | None) -> bool:
-    return settings is None or settings.cache
+    return settings is None or (settings.cache and not settings.record_templates_shadow)
 
 
 def _v1_fail_open_enabled(settings: V1CompressionSettings | None) -> bool:
