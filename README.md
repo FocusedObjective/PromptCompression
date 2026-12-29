@@ -259,12 +259,25 @@ Use only with data samples. Exact software reconstruction does not establish
 equivalent answers or savings with the downstream model's tokenizer. These
 profiles are excluded from default compression and the v1 production settings.
 
+On `/`, select **Invoice logs** or **Support tickets** to inspect a saved
+compression result without a key. Green marks the shared template and amber
+marks the exception kept in full. The input is reconstructed from the stored
+output with the v1 decoder. To try your own records, edit the input, enter a
+compression key or start a demo, then click **Compress**. The two record modes
+run the deterministic experiments. For ordinary examples, **Show text**
+switches from highlights to the exact compressed prompt.
+
 On `/benchmark`, choose **Repeated numeric records** or **Repeated labeled
-sections**. The page selects deterministic mode and deep analytics, then offers
-four synthetic cases per profile. Template wins and extra tokens saved measure
-the incremental benefit over ordinary deterministic processing. The Runs table
-includes the decision, section count and template latency. Switching back to
-another profile restores the previous settings.
+sections**. The page selects deterministic mode and deep analytics with four
+synthetic cases per profile or one smaller case in a demo session.
+**Before and after** shows the first successful measured run. Select another
+run in the dropdown or click its case in **Runs**. The two panes show the
+original input and actual output from that request. **Show exception** centers
+both panes on the synthetic 503 or denied decision when present. Total tokens saved include
+all transforms. Extra tokens saved count only the improvement from templates
+over ordinary deterministic processing. The Runs table includes the decision,
+section count and template latency. Switching back to another profile restores
+the previous settings.
 
 The separate answer test uses synthetic data and the existing [Codex benchmark
 runner](docs/codex-benchmarks.md). Run `.venv/Scripts/python.exe scripts/record_template_quality.py`

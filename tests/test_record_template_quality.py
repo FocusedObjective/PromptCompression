@@ -41,17 +41,35 @@ def test_frozen_pilot_cases_and_controls():
             assert source.count("Responsible team: \n") == 1
 
 
-def ui(script, data=None):
+def ui(script, data=None, *, html=BENCHMARK_HTML):
     if not shutil.which("node"):
         pytest.skip("Node is required to execute the benchmark page script")
-    page = BENCHMARK_HTML.split("<script>")[1].split("</script>")[0]
+    page = html.split("<script>")[1].split("</script>")[0]
     harness = """
     const assert = require("node:assert/strict");
     const inputs = {};
+    function element() {
+      return {
+        value: "0", selectedOptions: [{dataset: {}}], textContent: "", children: [],
+        addEventListener(name, fn) { this[name] = fn; },
+        setAttribute(name, value) { this[name] = value; },
+        appendChild(node) { this.children.push(node); this.textContent += node.textContent; },
+        querySelector(selector) { return this.children.find(child => "." + child.className === selector); },
+        insertCell: element, classList: {remove() {}, toggle() {}},
+      };
+    }
+    const buttons = ["numeric", "fields"].map(kind => ({
+      ...element(), dataset: {profile: "record_templates_" + kind + "_v1"},
+    }));
     const document = {
-      getElementById(id) {
-        return inputs[id] ??= {value: "0", selectedOptions: [{dataset: {}}], addEventListener() {}};
-      }
+      getElementById(id) { return inputs[id] ??= element(); },
+      createElement: element, createTextNode: textContent => ({textContent}),
+      querySelectorAll: () => buttons,
+    };
+    const window = {clearTimeout() {}, setTimeout() {}};
+    global.fetch = async url => {
+      assert.equal(url, "/tokens/estimate");
+      return {ok: true, json: async () => ({tokens: 1})};
     };
     function select(kind) {
       experimentProfileInput.value = kind ? "record_templates_" + kind + "_v1" : "baseline";
@@ -108,8 +126,101 @@ def test_python_benchmark_page_template_transport_and_metrics(kind, monkeypatch)
         rows.push(addResponseFields(row, data.response));
         assert.equal(row.template_reason, "applied");
         assert(row.template_sections > 0);
+        comparison.hidden = true;
+        appendRawRow(row);
+        assert.equal(comparison.hidden, false);
+        assert.equal(inputs.beforeText.textContent, row.original_text);
+        assert.equal(inputs.afterText.textContent, data.response.compressed_text);
+        assert.match(inputs.comparisonStats.textContent, /extra from templates/);
+        assert.equal(findException.hidden, false);
+        assert(inputs.afterText.children.some(child => child.className === "template-definition"));
         console.log(JSON.stringify(summaryRows()[0]));
     """, {"kind": kind, "response": response})
     assert summary["template_wins"] == summary["template_runs"] == 1
     assert summary["template_saved_mean"] > 0
     assert summary["case_id"].startswith(kind + "_")
+
+
+def test_comparison_uses_selected_run_without_warmups_or_errors():
+    assert ui(r"""
+        comparison.hidden = true;
+        for (const item of [
+          {status: "ok", measured: false},
+          {status: "error", measured: true},
+          {status: "ok", measured: true, original_text: "first", final_text: "one"},
+          {status: "ok", measured: true, original_text: "second", final_text: "<b>two</b>\t\n",
+           template_reason: "below_threshold"},
+        ]) {
+          rows.push(item);
+          appendRawRow(item);
+        }
+        assert.equal(comparisonRun.children.length, 2);
+        assert.equal(inputs.afterText.textContent, "one");
+        comparisonRun.value = "3";
+        comparisonRun.change();
+        assert.equal(inputs.beforeText.textContent, "second");
+        assert.equal(inputs.afterText.textContent, "<b>two</b>\t\n");
+        assert.match(inputs.comparisonStats.textContent, /below_threshold/);
+        console.log(true);
+    """)
+
+
+@pytest.mark.parametrize("demo_first", [True, False])
+def test_record_template_demo_is_bounded_in_either_order(demo_first):
+    assert ui("""
+        global.fetch = async () => ({ok:true, json: async () => ({
+          token: "demo-v1.test.fixture", expiresAt: 1000, dailyOperationsRemaining: 2,
+        })});
+        if (!data) select("fields");
+        startDemoButton.click().then(() => {
+          if (data) select("fields");
+          assert.equal(compressionModeInput.value, "deterministic");
+          assert.equal(sizesInput.value, "1500");
+          assert.equal(jsonRatiosInput.value, "0");
+          select(undefined);
+          assert.equal(sizesInput.value, "256");
+          assert.equal(compressionModeInput.value, "model_auto");
+          console.log(true);
+        });
+    """, demo_first)
+
+
+def test_home_examples_show_real_templates_and_allow_a_live_rerun(monkeypatch):
+    examples = ui("""
+        for (const button of buttons) {
+          button.click();
+          const sample = recordExamples[button.dataset.profile];
+          assert.equal(promptInput.value, sample.text);
+          assert.equal(diff.textContent, sample.compressed_text);
+          assert.equal(latestCompressedText, sample.compressed_text);
+          assert(diff.children.some(child => child.className === "record-exception"));
+          assert.equal(copyButton.disabled, false);
+        }
+        compressionApiKeyInput.value = "demo-v1.test.fixture";
+        let payload;
+        global.fetch = async (_, request) => {
+          payload = JSON.parse(request.body);
+          return {ok:true, json: async () => ({compressed_text: "late response", reduction: 0})};
+        };
+        const run = compressButton.click();
+        buttons[0].click();
+        run.then(() => {
+          assert.equal(payload.mode, "deterministic");
+          assert.equal(payload.experiment_profile, buttons[1].dataset.profile);
+          assert.equal(diff.textContent, recordExamples[buttons[0].dataset.profile].compressed_text);
+          promptInput.input();
+          assert.equal(diff.textContent, "");
+          assert(copyButton.disabled);
+          console.log(JSON.stringify(recordExamples));
+        });
+    """, html=main.APP_HTML)
+    service = PromptCompressionService()
+    monkeypatch.setattr(service, "estimate_compression_tokens",
+                        lambda text, *args: TokenEstimate(len(text), "test", tokenizer_backed=True))
+    monkeypatch.setattr(main, "compression_service", service)
+    assert examples.keys() == main.RECORD_TEMPLATE_PROFILES.keys()
+    for profile, sample in examples.items():
+        response = main.compress(CompressRequest(
+            text=sample["text"], mode="deterministic", experiment_profile=profile,
+        ))
+        assert response.compressed_text == sample["compressed_text"]

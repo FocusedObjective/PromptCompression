@@ -1,6 +1,7 @@
 from concurrent.futures import Future, ThreadPoolExecutor
 import copy
 from dataclasses import asdict, dataclass, replace
+from pathlib import Path
 from typing import Annotated, Any, Callable
 import hashlib
 import json
@@ -13,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from app.benchmark_ui import BENCHMARK_HTML
+from app.comparison_ui import COMPARISON_CSS, COMPARISON_JS
 from app.compressor import (
     COMPRESSION_MODE_DETERMINISTIC,
     COMPRESSION_MODE_MODEL_AUTO,
@@ -33,6 +35,7 @@ from app.message_compression import (
     estimate_content_token_details,
 )
 from app.responses_compression import compress_responses_input
+from app.record_templates import decode_records
 from app.template_shadow import measure_templates
 from app.gpu_policy import GPU_COMPRESSION_POLICY
 from app.research_ui import RESEARCH_HTML
@@ -88,6 +91,15 @@ from app.usagetap_metering import (
 DASHBOARD_EMBED_HEADERS = {
     "Content-Security-Policy": "frame-ancestors *",
 }
+
+def _record_examples_json() -> str:
+    # Frozen /compress outputs for the two synthetic demos. Reconstruct the
+    # originals from the same bytes, without loading a tokenizer on page open.
+    examples = json.loads(Path(__file__).with_name("record_examples.json").read_text(encoding="utf-8"))
+    for sample in examples.values():
+        sample["text"] = decode_records(sample["compressed_text"])
+    return json.dumps(examples).replace("<", "\\u003c")
+
 
 APP_HTML = """
 <!doctype html>
@@ -191,6 +203,21 @@ APP_HTML = """
       font-size: 12px;
     }
 
+""" + COMPARISON_CSS + """
+    .record-demos {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 0 0 14px;
+      font-size: 13px;
+    }
+    .record-demos .example-button[aria-pressed="true"] {
+      background: var(--accent);
+      color: white;
+    }
+    .record-demos span { color: var(--muted); }
+    .result-panel { grid-area: 1 / 2 / 3 / 3; }
     .workspace {
       display: grid;
       grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -208,6 +235,7 @@ APP_HTML = """
 
     .panel-head {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
@@ -599,6 +627,9 @@ APP_HTML = """
         grid-template-columns: 1fr;
       }
 
+      .result-panel { grid-area: auto; }
+      .workspace:has(.comparison-text) .settings-panel { order: 1; }
+
       .tag-list {
         grid-template-columns: 1fr;
       }
@@ -627,7 +658,7 @@ APP_HTML = """
     <header>
       <div>
         <h1>Prompt Compression</h1>
-        <p class="subhead">Paste a prompt, compress it, and inspect which words were kept or dropped.</p>
+        <p class="subhead">Compare the original prompt with the compressed text, or inspect which words were kept or dropped.</p>
         <nav class="nav-links" aria-label="Primary navigation">
           <a class="nav-link" href="/eval">Eval Suite</a>
           <a class="nav-link" href="/benchmark">Benchmark</a>
@@ -642,6 +673,12 @@ APP_HTML = """
       </div>
     </header>
 
+    <div class="record-demos" role="group" aria-label="Record template examples">
+      <strong>Record templates</strong>
+      <button class="example-button" data-profile="record_templates_numeric_v1" aria-pressed="false">Invoice logs</button>
+      <button class="example-button" data-profile="record_templates_fields_v1" aria-pressed="false">Support tickets</button>
+      <span>See a saved example without an API key.</span>
+    </div>
     <div class="workspace">
       <section>
         <div class="panel-head">
@@ -693,6 +730,8 @@ Output:
           </div>
           <button id="compressButton" type="button">Compress</button>
         </div>
+      </section>
+      <section class="settings-panel">
         <div class="tenant-controls">
           <h3>Compression Settings</h3>
           <div class="tenant-field full">
@@ -718,6 +757,10 @@ Output:
               <option value="model_force" selected>Model force</option>
               <option value="model_auto">Model auto</option>
               <option value="deterministic">Deterministic</option>
+              <optgroup label="Deterministic experiments">
+                <option value="record_templates_numeric_v1">Repeated numeric records</option>
+                <option value="record_templates_fields_v1">Repeated labeled sections</option>
+              </optgroup>
             </select>
           </label>
           <label class="tenant-field">
@@ -802,12 +845,15 @@ Output:
         </div>
       </section>
 
-      <section>
+      <section class="result-panel">
         <div class="panel-head">
-          <h2>Dropped Words Highlighted</h2>
-          <button class="copy-button" id="copyButton" type="button" disabled>Copy Compressed</button>
+          <h2 id="outputTitle">Dropped Words Highlighted</h2>
+          <div class="settings-row">
+            <button class="example-button" id="switchView" type="button" hidden>Show text</button>
+            <button class="copy-button" id="copyButton" type="button" disabled>Copy Compressed</button>
+          </div>
         </div>
-        <div class="output diff" id="diff"></div>
+        <div class="output diff" id="diff" tabindex="0" aria-labelledby="outputTitle"></div>
         <div class="controls">
           <span class="status" id="resultStatus">No result yet</span>
         </div>
@@ -824,6 +870,11 @@ Output:
   </main>
 
   <script>
+""" + COMPARISON_JS + """
+    const recordExamples = """ + _record_examples_json() + """;
+    const recordButtons = document.querySelectorAll(".record-demos button");
+    const outputTitle = document.getElementById("outputTitle");
+    const switchView = document.getElementById("switchView");
     const promptInput = document.getElementById("prompt");
     const compressionApiKeyInput = document.getElementById("compressionApiKey");
     const startDemoButton = document.getElementById("startDemoButton");
@@ -860,6 +911,9 @@ Output:
     const elapsed = document.getElementById("elapsed");
     const COMPRESSION_CREDENTIAL_PATTERN = /^(?:cmp-[A-Za-z0-9_-]{43}|utk-[A-Za-z0-9_-]{43}|demo-v1\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+)$/;
     let latestCompressedText = "";
+    let latestResult = null;
+    let inputRevision = 0;
+    let ordinaryMode = compressionModeInput.value;
     const TEXT_AND_JSON_EXAMPLE = promptInput.value;
     const TENANT_TEST_PRESETS = {
       uppercase_base: {
@@ -1057,6 +1111,9 @@ Output:
     }
 
     function labelForSection(section) {
+      if (section.kind === "record_templates") {
+        return "Repeated records compressed to templates";
+      }
       if (section.kind === "toon") {
         return "JSON compressed to TOON";
       }
@@ -1205,6 +1262,64 @@ Output:
       aggressivenessInput.disabled = useTenantDefault.checked;
     });
 
+    function clearResult() {
+      inputRevision++;
+      latestCompressedText = "";
+      latestResult = null;
+      copyButton.disabled = true;
+      switchView.hidden = true;
+      outputTitle.textContent = recordExamples[compressionModeInput.value] ? "Compressed text" : "Dropped Words Highlighted";
+      diff.textContent = "";
+      diff.classList.remove("comparison-text");
+      reduction.textContent = tokens.textContent = elapsed.textContent = "-";
+      tokens.title = "";
+      clearDiagnostics();
+      recordButtons.forEach(button => button.setAttribute("aria-pressed", "false"));
+      setStatus("No result yet");
+    }
+
+    function displayResult(data, isTemplate, saved = false) {
+      latestCompressedText = data.compressed_text;
+      latestResult = data;
+      copyButton.disabled = !latestCompressedText;
+      switchView.hidden = isTemplate || !data.output_sections?.length;
+      const savedTokens = data.original_tokens - data.compressed_tokens;
+      const ratio = saved ? savedTokens / data.original_tokens : data.reduction;
+      reduction.textContent = `${Math.round(ratio * 100)}%`;
+      tokens.textContent = `${data.original_tokens} → ${data.compressed_tokens}`;
+      tokens.title = data.token_estimator || "";
+      elapsed.textContent = saved ? "-" : `${Math.round(data.elapsed_ms)} ms`;
+      showOutput(isTemplate || switchView.hidden, isTemplate);
+      if (!saved) renderDiagnostics(data.diagnostics, data.warnings);
+      if (saved) {
+        outputTitle.textContent = "Compressed text · Saved example";
+        setStatus(`Saved example · ${savedTokens} tokens saved. Green shows the shared template. Amber marks the exception kept in full.`);
+      } else if (isTemplate) {
+        const transform = data.diagnostics?.analytics?.deterministic_transforms?.find(t => t.transform === "record_templates");
+        const counts = transform?.record_counts;
+        setStatus(transform?.status === "applied" && counts
+          ? `${counts.matched} records matched · ${counts.literal} kept in full · ${transform.tokens_saved} extra tokens saved`
+          : `Template decision · ${transform?.reason || "diagnostics unavailable"}`);
+      } else {
+        setStatus(`Complete - ${data.tenant_id || "default"} - ${data.compression_profile || "default:base"}`);
+      }
+    }
+
+    function showOutput(plain, templates = false) {
+      switchView.textContent = plain ? "Show highlights" : "Show text";
+      outputTitle.textContent = plain ? "Compressed text" : "Dropped Words Highlighted";
+      diff.classList.toggle("comparison-text", plain);
+      diff.scrollTop = 0;
+      if (plain) showComparisonText(diff, latestCompressedText, templates);
+      else renderSections(latestResult.output_sections, latestResult.labeled_tokens);
+    }
+    switchView.addEventListener("click", () => showOutput(!diff.classList.contains("comparison-text")));
+
+    compressionModeInput.addEventListener("change", () => {
+      if (!recordExamples[compressionModeInput.value]) ordinaryMode = compressionModeInput.value;
+      clearResult();
+    });
+
     tenantTestPresetInput.addEventListener("change", () => {
       const preset = TENANT_TEST_PRESETS[tenantTestPresetInput.value];
       if (!preset) {
@@ -1222,12 +1337,9 @@ Output:
       aggressivenessInput.disabled = false;
       aggressivenessInput.value = String(preset.aggressiveness);
       aggressivenessValue.textContent = preset.aggressiveness.toFixed(2);
-      latestCompressedText = "";
-      copyButton.disabled = true;
-      diff.textContent = "";
-      clearDiagnostics();
-      setStatus("Preset loaded");
+      compressionModeInput.value = ordinaryMode;
       promptInput.dispatchEvent(new Event("input"));
+      setStatus("Preset loaded");
     });
 
     let estimateRequestId = 0;
@@ -1262,6 +1374,8 @@ Output:
     }
 
     promptInput.addEventListener("input", () => {
+      clearResult();
+      estimateRequestId++;
       window.clearTimeout(estimateTimer);
       estimateTimer = window.setTimeout(refreshTokenEstimate, 150);
     });
@@ -1270,13 +1384,26 @@ Output:
     function loadExample(text, name) {
       promptInput.value = text;
       tenantTestPresetInput.value = "";
-      latestCompressedText = "";
-      copyButton.disabled = true;
-      diff.textContent = "";
-      clearDiagnostics();
-      setStatus(`${name} example loaded`);
+      compressionModeInput.value = ordinaryMode;
       promptInput.dispatchEvent(new Event("input"));
+      setStatus(`${name} example loaded`);
     }
+
+    recordButtons.forEach(button => button.addEventListener("click", () => {
+      const profile = button.dataset.profile;
+      const sample = recordExamples[profile];
+      compressionModeInput.value = profile;
+      tenantTestPresetInput.value = "";
+      clearResult();
+      window.clearTimeout(estimateTimer);
+      estimateRequestId++;
+      promptInput.value = sample.text;
+      promptInput.scrollTop = 0;
+      inputStatus.textContent = `${sample.original_tokens} est. tokens`;
+      inputStatus.title = "Saved example";
+      button.setAttribute("aria-pressed", "true");
+      displayResult(sample, true, true);
+    }));
 
     loadTextJsonExampleButton.addEventListener("click", () => loadExample(TEXT_AND_JSON_EXAMPLE, "Text + JSON"));
     loadHtmlExampleButton.addEventListener("click", () => loadExample(HTML_PAGE_EXAMPLE, "HTML page"));
@@ -1332,8 +1459,8 @@ Output:
     });
 
     compressButton.addEventListener("click", async () => {
-      const text = promptInput.value.trim();
-      if (!text) {
+      const text = promptInput.value;
+      if (!text.trim()) {
         setStatus("Paste a prompt first", true);
         return;
       }
@@ -1344,11 +1471,10 @@ Output:
       }
 
       compressButton.disabled = true;
-      copyButton.disabled = true;
-      latestCompressedText = "";
+      clearResult();
+      const revision = inputRevision;
+      const templateProfile = recordExamples[compressionModeInput.value] ? compressionModeInput.value : null;
       setStatus("Compressing...");
-      diff.textContent = "";
-      clearDiagnostics();
 
       try {
         const requestPayload = buildTenantPayload();
@@ -1358,6 +1484,11 @@ Output:
         requestPayload.include_sections = true;
         requestPayload.include_diagnostics = true;
         requestPayload.include_detailed_analytics = includeDetailedAnalyticsInput.checked;
+        if (templateProfile) {
+          requestPayload.mode = "deterministic";
+          requestPayload.experiment_profile = templateProfile;
+          requestPayload.include_detailed_analytics = true;
+        }
         requestPayload.allow_inline_json_compression_paths = true;
         const latencyBudgetMs = boundedNumberInput(latencyBudgetMsInput, 0, 600000);
         if (latencyBudgetMs !== null) {
@@ -1384,19 +1515,9 @@ Output:
           throw new Error(data.detail || "Compression failed");
         }
 
-        latestCompressedText = data.compressed_text;
-        copyButton.disabled = !latestCompressedText;
-        renderSections(data.output_sections, data.labeled_tokens);
-        reduction.textContent = `${Math.round(data.reduction * 100)}%`;
-        tokens.textContent = `${data.original_tokens} -> ${data.compressed_tokens}`;
-        tokens.title = data.token_estimator || "";
-        elapsed.textContent = `${Math.round(data.elapsed_ms)} ms`;
-        renderDiagnostics(data.diagnostics, data.warnings);
-        setStatus(
-          `Complete - ${data.tenant_id || "default"} - ${data.compression_profile || "default:base"}`
-        );
+        if (revision === inputRevision) displayResult(data, Boolean(templateProfile));
       } catch (error) {
-        setStatus(error.message, true);
+        if (revision === inputRevision) setStatus(error.message, true);
       } finally {
         compressButton.disabled = false;
       }

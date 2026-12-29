@@ -1,0 +1,12 @@
+{
+  "record_templates_numeric_v1": {
+    "compressed_text": "Record templates v1. Separator (JSON): \"\\n\"\nEach @id row fills {} in its JSON template with tab-separated values in order. Other records are literal.\n@1 \"Invoice run for account {} returned status 200 after {} ms\"\nRecords in order:\n@1\t030000\t40.50\n@1\t030001\t53.50\n@1\t030002\t66.50\nInvoice run for account 030003 returned status 503 after 79.50 ms\n@1\t030004\t92.50\n@1\t030005\t105.50\n@1\t030006\t118.50\n@1\t030007\t131.50\n@1\t030008\t144.50\n@1\t030009\t157.50\n@1\t030010\t170.50\n@1\t030011\t183.50\n@1\t030012\t196.50\n@1\t030013\t209.50\n@1\t030014\t222.50\n@1\t030015\t235.50\n@1\t030016\t248.50\n@1\t030017\t261.50\n@1\t030018\t274.50\n@1\t030019\t287.50\n@1\t030020\t300.50\n@1\t030021\t313.50\n@1\t030022\t326.50\n@1\t030023\t339.50\n@1\t030024\t352.50\n@1\t030025\t365.50\n@1\t030026\t378.50\n@1\t030027\t391.50\n@1\t030028\t404.50\n@1\t030029\t417.50\n@1\t030030\t430.50\n@1\t030031\t443.50",
+    "original_tokens": 543,
+    "compressed_tokens": 333
+  },
+  "record_templates_fields_v1": {
+    "compressed_text": "Record templates v1. Separator (JSON): \"\\n\\n\"\nEach @id row fills {} in its JSON template with tab-separated values in order. Other records are literal.\n@1 \"Ticket reference: {}\\nAssigned service zone: {}\\nAccess decision: approved\\nElapsed minutes: {}\"\nRecords in order:\n@1\tT-030000\tNorth East\t40\n\nTicket reference: T-030001\nAssigned service zone: West\nAccess decision: denied\nElapsed minutes: 53\n\n@1\tT-030002\tNorth East\t66\n\n@1\tT-030003\tWest\t79\n\n@1\tT-030004\tNorth East\t92\n\n@1\tT-030005\tWest\t105\n\n@1\tT-030006\tNorth East\t118\n\n@1\tT-030007\tWest\t131\n\n@1\tT-030008\tNorth East\t144\n\n@1\tT-030009\tWest\t157\n\n@1\tT-030010\tNorth East\t170\n\n@1\tT-030011\tWest\t183\n\n@1\tT-030012\tNorth East\t196\n\n@1\tT-030013\tWest\t209\n\n@1\tT-030014\tNorth East\t222\n\n@1\tT-030015\tWest\t235\n\n@1\tT-030016\tNorth East\t248\n\n@1\tT-030017\tWest\t261\n\n@1\tT-030018\tNorth East\t274\n\n@1\tT-030019\tWest\t287\n\n@1\tT-030020\tNorth East\t300\n\n@1\tT-030021\tWest\t313\n\n@1\tT-030022\tNorth East\t326\n\n@1\tT-030023\tWest\t339\n\n@1\tT-030024\tNorth East\t352\n\n@1\tT-030025\tWest\t365\n\n@1\tT-030026\tNorth East\t378\n\n@1\tT-030027\tWest\t391\n\n@1\tT-030028\tNorth East\t404\n\n@1\tT-030029\tWest\t417\n\n@1\tT-030030\tNorth East\t430\n\n@1\tT-030031\tWest\t443",
+    "original_tokens": 815,
+    "compressed_tokens": 408
+  }
+}

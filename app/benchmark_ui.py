@@ -1,3 +1,6 @@
+from app.comparison_ui import COMPARISON_CSS, COMPARISON_JS
+
+
 BENCHMARK_HTML = """
 <!doctype html>
 <html lang="en">
@@ -270,6 +273,48 @@ BENCHMARK_HTML = """
       border-bottom: 1px solid var(--border);
     }
 
+""" + COMPARISON_CSS + """
+    #comparison .panel-head { flex-wrap: wrap; }
+    #comparison select {
+      max-width: 100%;
+      padding: 7px 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      background: white;
+    }
+    .comparison-panes {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1px;
+      background: var(--border);
+    }
+    .comparison-panes > div { min-width: 0; background: var(--panel); }
+    .comparison-panes h3 {
+      margin: 0;
+      padding: 10px 16px;
+      font-size: 13px;
+      background: #f6f9fc;
+    }
+    .comparison-panes pre {
+      position: relative;
+      margin: 0;
+      padding: 12px 16px;
+      height: clamp(240px, 42vh, 480px);
+      overflow: auto;
+    }
+    .comparison-panes > div:last-child h3 { color: var(--good); background: var(--soft-good); }
+    .comparison-footer { border-top: 1px solid var(--border); border-bottom: none; }
+    .case-link {
+      min-height: 0;
+      padding: 0;
+      color: var(--accent);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      font: inherit;
+    }
+    .case-link, .case-link:hover { background: transparent; }
+
     .table-wrap {
       overflow: auto;
     }
@@ -350,6 +395,7 @@ BENCHMARK_HTML = """
     }
 
     @media (max-width: 680px) {
+      .comparison-panes { grid-template-columns: minmax(0, 1fr); }
       .toolbar {
         grid-template-columns: 1fr;
       }
@@ -513,6 +559,27 @@ BENCHMARK_HTML = """
     </section>
 
     <div class="grid">
+      <section class="panel" id="comparison" hidden>
+        <div class="panel-head">
+          <h2>Before and after</h2>
+          <select id="comparisonRun" aria-label="Compare a measured run"></select>
+        </div>
+        <div class="comparison-panes">
+          <div>
+            <h3 id="beforeHeading">Before</h3>
+            <pre class="comparison-text" id="beforeText" tabindex="0" aria-labelledby="beforeHeading"></pre>
+          </div>
+          <div>
+            <h3 id="afterHeading">After</h3>
+            <pre class="comparison-text" id="afterText" tabindex="0" aria-labelledby="afterHeading"></pre>
+          </div>
+        </div>
+        <div class="panel-head comparison-footer">
+          <span id="comparisonStats" class="status" aria-live="polite"></span>
+          <button type="button" class="secondary-button" id="findException" hidden>Show exception</button>
+        </div>
+      </section>
+
       <section class="panel">
         <div class="panel-head">
           <h2>Summary</h2>
@@ -589,6 +656,10 @@ BENCHMARK_HTML = """
   </main>
 
   <script>
+""" + COMPARISON_JS + """
+    const comparison = document.getElementById("comparison");
+    const comparisonRun = document.getElementById("comparisonRun");
+    const findException = document.getElementById("findException");
     const TIMING_KEYS = [
       "total_ms",
       "target_rate_ms",
@@ -1426,10 +1497,61 @@ BENCHMARK_HTML = """
       downloadSummaryButton.disabled = summaries.length === 0;
     }
 
+    function showRun(index) {
+      const item = rows[index];
+      const before = document.getElementById("beforeText");
+      const after = document.getElementById("afterText");
+      comparisonRun.value = String(index);
+      document.getElementById("beforeHeading").textContent = `Before · ${item.response_original_tokens} tokens`;
+      document.getElementById("afterHeading").textContent = `After · ${item.response_compressed_tokens} tokens`;
+      showComparisonText(before, item.original_text, item.template_reason);
+      showComparisonText(after, item.final_text, item.template_applied);
+      findException.hidden = !item.template_applied || !before.querySelector(".record-exception") ||
+        !after.querySelector(".record-exception");
+      const details = [`${item.response_tokens_saved} tokens saved overall`];
+      if (item.template_applied) {
+        details.push(`${item.template_saved} extra from templates`);
+        const transform = item.analytics.deterministic_transforms.find(t => t.transform === "record_templates");
+        const counts = transform.record_counts;
+        if (counts) details.push(`${counts.matched} matched, ${counts.literal} kept in full`);
+      } else if (item.template_reason) {
+        details.push(`Templates skipped (${item.template_reason})`);
+      }
+      document.getElementById("comparisonStats").textContent = details.join(" · ");
+      comparison.hidden = false;
+    }
+
+    comparisonRun.addEventListener("change", () => showRun(comparisonRun.value));
+    findException.addEventListener("click", () => {
+      for (const pane of comparison.querySelectorAll("pre")) {
+        const mark = pane.querySelector(".record-exception");
+        if (mark) pane.scrollTop = mark.offsetTop - pane.clientHeight / 2;
+      }
+    });
+
     function appendRawRow(item) {
       const row = document.createElement("tr");
       row.className = item.status === "ok" ? "ok-row" : "error-row";
-      appendCell(row, item.case_id);
+      if (item.measured && item.status === "ok") {
+        const index = rows.length - 1;
+        const option = document.createElement("option");
+        option.value = String(index);
+        option.textContent = `${item.case_id} · Repeat ${item.repeat}`;
+        comparisonRun.appendChild(option);
+        const button = document.createElement("button");
+        button.className = "case-link";
+        button.textContent = item.case_id;
+        button.setAttribute("aria-label", "Compare " + option.textContent);
+        button.addEventListener("click", () => {
+          showRun(index);
+          comparisonRun.focus({preventScroll: true});
+          comparison.scrollIntoView({block: "start"});
+        });
+        row.insertCell().appendChild(button);
+        if (comparison.hidden) showRun(index);
+      } else {
+        appendCell(row, item.case_id);
+      }
       appendCell(row, item.repeat);
       appendCell(row, item.status);
       appendCell(row, formatMs(item.client_wall_ms));
@@ -1582,7 +1704,9 @@ BENCHMARK_HTML = """
       const records = Boolean(recordKind());
       if (records && !previousSettings) {
         previousSettings = {values: presetFields.map(field => field.value), apply: applyDeterministicInput.checked};
-        const preset = ["deterministic", "detailed", "1500,4000", "0,0.25", "0", "1", "0", "0"];
+        const demo = compressionApiKeyInput.value.trim().startsWith("demo-v1.");
+        const preset = ["deterministic", "detailed", demo ? "1500" : "1500,4000",
+          demo ? "0" : "0,0.25", "0", "1", "0", "0"];
         presetFields.forEach((field, i) => { field.value = preset[i]; });
         applyDeterministicInput.checked = true;
       } else if (!records && previousSettings) {
@@ -1636,13 +1760,18 @@ BENCHMARK_HTML = """
           throw new Error(data.detail || "Demo access is unavailable");
         }
         compressionApiKeyInput.value = data.token;
-        sizesInput.value = "256";
+        sizesInput.value = recordKind() ? "1500" : "256";
         jsonRatiosInput.value = "0";
         htmlRatiosInput.value = "0";
         repeatsInput.value = "1";
         warmupInput.value = "0";
         concurrencyInput.value = "1";
-        compressionModeInput.value = "model_auto";
+        if (recordKind()) {
+          // Leaving the preset must restore the bounded demo, even when it started mid-preset.
+          previousSettings.values = ["model_auto", "off", "256", "0", "0", "1", "0", "0"];
+        } else {
+          compressionModeInput.value = "model_auto";
+        }
         const expiresAt = new Date(Number(data.expiresAt) * 1000);
         demoAccessStatus.textContent =
           `Demo active until ${expiresAt.toLocaleTimeString()} - controls set to one safe run; ` +
@@ -1688,6 +1817,10 @@ BENCHMARK_HTML = """
       }
 
       rows.length = 0;
+      comparison.hidden = true;
+      comparisonRun.replaceChildren();
+      document.getElementById("beforeText").replaceChildren();
+      document.getElementById("afterText").replaceChildren();
       rawBody.textContent = "";
       summaryBody.textContent = "";
       logNode.textContent = "";
