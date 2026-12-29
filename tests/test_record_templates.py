@@ -325,7 +325,7 @@ def test_shadow_selects_one_detector_per_source_and_respects_roles(service):
     assert shadow_messages(messages, aggressiveness=0).template_shadow.reason == "protected"
     assert shadow_messages(messages, latency_budget_ms=0).template_shadow.reason == "timeout"
     messages.append({"role": "user", "content": "Return exactly as provided"})
-    assert shadow_messages(messages).template_shadow.reason == "protected"
+    assert shadow_messages(messages).template_shadow.numeric_sections == 3
 
 
 @pytest.mark.parametrize("role", ["developer", "system", "user"])
@@ -349,7 +349,17 @@ def test_shadow_text_roles_preserve_baseline_and_respect_overrides(service, role
     assert shadow.template_shadow.numeric_sections == 1
     assert run(True, aggressiveness={role: 0}).template_shadow.reason == "protected"
     messages.insert(0, {"role": "system", "content": "Return exactly as provided"})
-    assert run(True).template_shadow.reason == "protected"
+    report = run(True).template_shadow
+    assert report.reason == "candidate" and report.reasons["exact_system"] == 1
+
+
+def test_shadow_exact_boundaries(service):
+    directive = "Return exactly as provided"
+    assert shadow_messages([{"role": "user", "content": directive}]).template_shadow.reason == "protected"
+    text = lines() + "\n" + directive + "\n" + lines()
+    report = shadow_messages([{"role": "developer", "content": text}]).template_shadow
+    assert report.numeric_sections == 2 and report.reasons["exact_developer"] == 1
+    assert report.matched == 190 and report.literals == 2
 
 
 @pytest.mark.parametrize("native", [False, True])

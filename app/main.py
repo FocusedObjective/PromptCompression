@@ -13,6 +13,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from app.shadow_callback import publish_shadow
 from app.benchmark_ui import BENCHMARK_HTML
 from app.comparison_ui import COMPARISON_CSS, COMPARISON_JS
 from app.compressor import (
@@ -2674,6 +2675,7 @@ def compress_v1_messages_http(
     x_tenant_id: Annotated[str | None, Header(alias="X-Tenant-ID")] = None,
     cache_control: Annotated[str | None, Header(alias="Cache-Control")] = None,
 ) -> V1MessagesCompressResponse:
+    handler_ms = round(time.time() * 1000)
     reserve_demo_compression_operation(
         http_request,
         pending_authorization,
@@ -2770,6 +2772,7 @@ def compress_v1_messages_http(
             if stat.tool_result_action is not None
         ],
     )
+    publish_shadow(request, response, handler_ms)
     return response
 
 
@@ -2931,6 +2934,7 @@ def compress_v1_responses_http(
     x_tenant_id: Annotated[str | None, Header(alias="X-Tenant-ID")] = None,
     cache_control: Annotated[str | None, Header(alias="Cache-Control")] = None,
 ) -> V1ResponsesCompressResponse:
+    handler_ms = round(time.time() * 1000)
     reserve_demo_compression_operation(
         http_request,
         pending_authorization,
@@ -3016,6 +3020,7 @@ def compress_v1_responses_http(
         content_cache_misses=content_misses,
         content_cache_stores=content_stores,
     )
+    publish_shadow(request, response, handler_ms)
     return response
 
 

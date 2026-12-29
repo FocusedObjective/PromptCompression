@@ -442,3 +442,52 @@ def test_baked_tokenizer_path_preserves_public_estimator_name(monkeypatch):
     ]
     assert token_estimator._tokenizer_name(tokenizer, model_name) == model_name
     token_estimator._HF_TOKENIZER_CACHE.pop(model_name, None)
+
+
+@pytest.mark.parametrize("endpoint,key", [("messages", "messages"), ("responses", "input")])
+def test_shadow_callback_is_bounded_and_independent(endpoint, key, monkeypatch):
+    from app import shadow_callback as cb
+    sent = []
+    def post(url, **kwargs):
+        sent.append((url, kwargs))
+        return SimpleNamespace(status_code=200)
+
+    monkeypatch.setenv("USAGETAP_API_BASE_URL", "https://api.usagetap.com")
+    monkeypatch.setattr(cb.requests, "post", post)
+    client = TestClient(edge_main.core.app)
+    callback = {
+        "url": "https://api.usagetap.com/runtime_compression_result",
+        "call_id": "call_1", "token": "test." + "a" * 43,
+        "started_at_ms": cb._BOOT_MS - 21000,
+        "measurement_context": {"status": "SHADOW", "maximum_latency_ms": 20000,
+                                "minimum_input_tokens": 1000, "shadow_evaluation_percentage": 25,
+                                "minimum_savings_percentage": 5},
+    }
+
+    def send():
+        result = client.post(f"/v1/{endpoint}/compress", headers={"Authorization": "Bearer cmp-test-key"},
+            json={key: [{"role": "system", "content": "verbatim PRIVATE"}],
+                  "runtime_result_callback": callback,
+                  "compression_settings": {"mode": "deterministic", "record_templates_shadow": True}})
+        assert result.status_code == 200
+        assert callback["token"] not in result.text
+    send()
+    url, options = sent.pop()
+    assert url == callback["url"] and options["allow_redirects"] is False
+    assert options["headers"]["Authorization"] == "Bearer " + callback["token"]
+    record = options["json"]["runtimeCompression"]
+    assert "PRIVATE" not in str(options) and "cmp-test-key" not in str(options)
+    assert record["shadowTiming"]["startup"] and record["compressionLatencyMs"] >= 21000
+    assert record["reasonCode"] == "latency_budget_exceeded"
+    assert record["templateShadow"]["reasons"] == {"exact_system": 1}
+    callback["started_at_ms"] = round(cb.time.time() * 1000)
+    send()
+    assert sent.pop()[1]["json"]["runtimeCompression"]["decision"] == "skipped"
+    callback["url"] = "https://example.com/runtime_compression_result"
+    send()
+    assert not sent
+    callback["url"] = url
+    def fail(*args, **kwargs):
+        raise TimeoutError()
+    monkeypatch.setattr(cb.requests, "post", fail)
+    send()

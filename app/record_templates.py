@@ -282,14 +282,15 @@ def try_record_templates(
     return result("applied", encoded, proposal)
 
 
-def _eligible_ranges(text: str, detector: str, sep: str, *, left: bool, right: bool):
+def _eligible_ranges(text: str, detector: str, sep: str, *, left: bool, right: bool, protected=None):
     """Find whole-record runs. Leave boundary separators in the literal gaps."""
     start = end = None
     cursor = 0
     for record in text.split(sep):
         stop = cursor + len(record)
         boundary = (
-            (cursor == 0 and not left) or (stop == len(text) and not right)
+            (protected is not None and protected(record))
+            or (cursor == 0 and not left) or (stop == len(text) and not right)
             or "\t" in record or len(record.encode()) > MAX_RECORD_BYTES
             or (detector == "numeric" and _KEY_VALUE.fullmatch(record))
             or _UNSAFE.search(record) or critical_clause_spans(record)
@@ -314,6 +315,7 @@ def try_template_sections(
     baseline: TokenEstimate,
     estimate: Callable[[str], TokenEstimate],
     deadline: float | None,
+    protected: Callable[[str], bool] | None = None,
 ) -> tuple[TemplateResult, list[CompressionSegment]]:
     """Compete with the existing pipeline, reusing its non-prose outputs verbatim."""
     start = time.perf_counter()
@@ -349,7 +351,7 @@ def try_template_sections(
     for index, (segment, source) in enumerate(zip(segments, sources)):
         if expired():
             return finish("timeout")
-        if prose(segment) and _EXACT.search(source):
+        if protected is None and prose(segment) and _EXACT.search(source):
             return finish("inside_protected_span")
         if not prose(segment) or "\n" not in source or _UNRESOLVED_BLOCK.search(source):
             output.append(segment)
@@ -361,7 +363,7 @@ def try_template_sections(
         if records > MAX_RECORDS:
             return finish("limit")
         ranges = _eligible_ranges(
-            source, detector, sep,
+            source, detector, sep, protected=protected,
             left=index == 0 or segments[index-1].text.endswith("\n"),
             right=index == len(segments)-1 or segments[index+1].text.startswith(("\r\n", "\n")),
         )

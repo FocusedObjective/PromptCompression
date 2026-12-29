@@ -64,6 +64,9 @@ def _measure(report, original, baseline, service, profile, deadline, responses, 
     def estimate(text):
         return service.estimate_compression_tokens(text, profile)
 
+    def protected(text):
+        return service._request_requires_exact_output(text) or bool(_EXACT.search(text))
+
     def expired():
         return deadline is not None and time.perf_counter() >= deadline
 
@@ -113,9 +116,13 @@ def _measure(report, original, baseline, service, profile, deadline, responses, 
             if remaining < 0:
                 report.reason = "limit"
                 return
-            if service._request_requires_exact_output(text) or _EXACT.search(text):
-                report.reason = "protected"
-                return
+            # Shadow only. Leave exact instructions literal and split runs at
+            # those records, even when they occur inside a longer message.
+            has_exact = protected(text)
+            if has_exact:
+                counts["exact_" + role] += 1
+                if "\n" not in text:
+                    continue
             if role_aggressiveness[role] <= 0:
                 counts["protected"] += 1
                 continue
@@ -148,7 +155,7 @@ def _measure(report, original, baseline, service, profile, deadline, responses, 
                 continue
             attempt, _ = try_template_sections(
                 segments, detector=detector, baseline=min(raw, standard, key=lambda v: v.count),
-                estimate=estimate, deadline=deadline,
+                estimate=estimate, deadline=deadline, protected=protected,
             )
             if attempt.reason in {"round_trip_failed", "timeout", "tokenizer_unavailable"}:
                 report.reason = attempt.reason
@@ -191,5 +198,7 @@ def _measure(report, original, baseline, service, profile, deadline, responses, 
     report.reasons = dict(counts)
     report.verified = report.opportunity_tokens > 0
     report.candidate_tokens = report.baseline_tokens - report.opportunity_tokens
-    report.reason = ("candidate" if report.verified
-                     else counts.most_common(1)[0][0] if counts else "no_eligible_source")
+    outcomes = Counter({k: v for k, v in counts.items() if not k.startswith("exact_")})
+    report.reason = ("candidate" if report.verified else
+                     outcomes.most_common(1)[0][0] if outcomes else
+                     "protected" if counts else "no_eligible_source")
