@@ -353,6 +353,11 @@ def test_shadow_text_roles_preserve_baseline_and_respect_overrides(service, role
     assert report.reason == "candidate" and report.reasons["exact_system"] == 1
 
 
+def test_shadow_plain_prose_is_not_protected(service):
+    report = shadow_messages([{"role": "user", "content": "Hello world\nThanks again"}]).template_shadow
+    assert report.reason == "no_candidate"
+
+
 def test_shadow_exact_boundaries(service):
     directive = "Return exactly as provided"
     assert shadow_messages([{"role": "user", "content": directive}]).template_shadow.reason == "protected"

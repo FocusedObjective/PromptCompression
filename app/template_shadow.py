@@ -163,7 +163,12 @@ def _measure(report, original, baseline, service, profile, deadline, responses, 
             options.append((detector, attempt))
         wins = [(name, a) for name, a in options if a.output is not None]
         if not wins:
-            counts[next((a.reason for _, a in options if a.reason != "no_candidate"), "no_candidate")] += 1
+            # A measured rejection is more informative than a detector
+            # that never found a run (e.g. numeric on labeled records).
+            reasons = [a.reason for _, a in options]
+            outcome = next((r for r in reasons if r in {"no_token_savings", "below_threshold"}),
+                           next((r for r in reasons if r != "no_candidate"), "no_candidate"))
+            counts[outcome] += 1
             continue
         detector, best = min(wins, key=lambda pair: pair[1].estimate.count)
         gain = standard.count - best.estimate.count

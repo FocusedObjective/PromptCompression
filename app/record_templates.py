@@ -357,6 +357,10 @@ def try_template_sections(
             output.append(segment)
             reference.append(segment.text)
             continue
+        if (protected is not None and not attempts and not protected(source)
+                and not _UNSAFE.search(source) and not critical_clause_spans(source)):
+            # A scanned prose span without a run is not evidence of protection.
+            reason = "no_candidate"
         newline = "\r\n" if "\r\n" in source else "\n"
         sep = newline if detector == "numeric" else newline * 2
         records += source.count(sep) + int(not source.endswith(sep))
